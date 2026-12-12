@@ -1,10 +1,10 @@
-"""Isolated NumPy reference for the released Diehl--Cook MNIST triplet demo.
+"""Conductance LIF with Diehl--Cook triplet and power-law MNIST learning.
 
 Equations/parameters: doi:10.3389/fncom.2015.00099 and
 github.com/peter-u-diehl/stdp-mnist (Diehl&Cook_spiking_MNIST.py and generator).
-This is an independent implementation, not Brian-1 trajectory equivalence and
-not the power-law rule associated with the paper's 87.0% result. Units: ms, mV,
-and conductance relative to 1 nS. No dependency on the production Brain model.
+ReferenceConfig retains the released demo's triplet rule. PowerLawConfig
+selects equation (3) from the paper. Neither implies Brian-1 trajectory
+equivalence. Units: ms, mV, and conductance relative to 1 nS.
 """
 
 from __future__ import annotations
@@ -23,6 +23,8 @@ import numpy as np
 
 @dataclass(frozen=True)
 class ReferenceConfig:
+    # A class attribute keeps the serialized triplet configuration unchanged.
+    learning_rule = "triplet"
     n_input: int = 784
     n_exc: int = 400
     dt: float = .5
@@ -70,6 +72,8 @@ class ReferenceConfig:
             if "integration_substeps" in values:
                 raise ValueError("Substeps require an explicit dynamics version")
             values.update(dynamics_version=1, integration_substeps=1)
+        if values.get("learning_rule") == "power_law":
+            return PowerLawConfig(**values)
         return cls(**values)
 
     def state_config(self):
@@ -90,7 +94,7 @@ class ReferenceConfig:
         for name in ("n_input", "n_exc", "min_spikes", "max_attempts"):
             if type(getattr(self, name)) is not int or getattr(self, name) < 1:
                 raise ValueError(f"{name} must be a positive integer")
-        if any(not math.isfinite(v) for v in asdict(self).values()):
+        if any(not math.isfinite(v) for k, v in asdict(self).items() if k != "learning_rule"):
             raise ValueError("Parameters must be finite")
         for name in ("dt", "presentation_ms", "tau_e", "tau_i", "tau_ge", "tau_gi",
                      "theta_tau", "weight_max", "incoming_sum", "trace_pre_tau",
@@ -106,6 +110,26 @@ class ReferenceConfig:
                 raise ValueError(f"{name} must be a whole number of timesteps")
         if self.incoming_sum > self.n_input * self.weight_max:
             raise ValueError("Incoming weight budget exceeds bounded capacity")
+
+
+@dataclass(frozen=True)
+class PowerLawConfig(ReferenceConfig):
+    """Equation (3), with a configurable starting point for the v2 simulator.
+
+    The authors' demo declares a post rate, offset and exponent, but runs
+    triplet STDP. Their mapping to eta, x_tar and mu here is experimental.
+    """
+    learning_rule: str = "power_law"
+    power_eta: float = .01
+    power_target: float = .4
+    power_mu: float = .2
+
+    def validate(self):
+        super().validate()
+        if self.learning_rule != "power_law" or self.dynamics_version != 2:
+            raise ValueError("Power-law learning requires dynamics version 2")
+        if self.power_eta < 0 or self.power_target < 0 or self.power_mu <= 0:
+            raise ValueError("Power-law eta and target must be nonnegative and mu positive")
 
 
 def conductance_step(v, ge, gi, *, dt, tau, rest, reversal_e, reversal_i, tau_ge=1., tau_gi=2.):
@@ -163,6 +187,9 @@ class ReferenceNetwork:
         for name in ("ge_e", "gi_e", "ge_i", "gi_i"):
             setattr(self, name, np.zeros(c.n_exc))
         self.last_pre = np.full(self.weights.shape, -1e15)
+        if c.learning_rule == "power_law":
+            # Value immediately after the most recent arrival at each synapse.
+            self.pre_trace = np.zeros_like(self.last_pre)
         self.last_post = np.full(c.n_exc, -1e15)
         self.last_inh = np.full(c.n_exc, -1e15)
         self.pending_e = np.zeros(c.n_exc, dtype=bool)
@@ -230,6 +257,33 @@ class ReferenceNetwork:
                 self.weights[:, columns] + c.eta_post * pre * post2_before)
         self.last_post[columns] = now
 
+    def power_pre(self, synapses, now, *, learn):
+        """Deliver using the present weight and accumulate a delayed pre-trace.
+
+        A boolean input tape and one fixed delay per synapse imply at most
+        one arrival per synapse at each timestamp. No weight update here.
+        """
+        c = self.config
+        posts = synapses % c.n_exc
+        self.ge_e += np.bincount(posts, weights=self.weights.ravel()[synapses], minlength=c.n_exc)
+        last, trace = self.last_pre.ravel(), self.pre_trace.ravel()
+        decay = np.exp(-(now - last[synapses]) / c.trace_pre_tau)
+        trace[synapses] = trace[synapses] * decay + 1.
+        last[synapses] = now
+
+    def power_post(self, fired, now, *, learn):
+        """Apply the signed power-law change to incoming columns of firing cells."""
+        columns = np.flatnonzero(fired)
+        if learn and columns.size:
+            c = self.config
+            trace = self.pre_trace[:, columns] * np.exp(
+                -(now - self.last_pre[:, columns]) / c.trace_pre_tau)
+            w = self.weights[:, columns]
+            headroom = np.maximum(0., c.weight_max - w)
+            delta = c.power_eta * (trace - c.power_target) * np.power(headroom, c.power_mu)
+            self.weights[:, columns] = np.clip(w + delta, 0., c.weight_max)
+        self.last_post[columns] = now
+
     def advance(self, tape, *, learn=False, adapt=False):
         """Advance fixed input events; learning/adaptation are explicit and separate.
 
@@ -246,6 +300,14 @@ class ReferenceNetwork:
         if tape.ndim != 2 or tape.shape[1] != self.config.n_input or tape.dtype != bool or not len(tape):
             raise ValueError("Expected nonempty boolean timestep-by-input spike tape")
         c = self.config
+        if (c.dynamics_version == 2 and type(self) is ReferenceNetwork
+                and os.environ.get("BRAIN_NATIVE_LIF") == "1"):
+            from examples.lif_native import advance
+            return advance(self, tape, learn=learn, adapt=adapt)
+        if c.learning_rule == "power_law":
+            on_pre, on_post = self.power_pre, self.power_post
+        else:
+            on_pre, on_post = self.triplet_pre, self.triplet_post
         synapses, bounds = self._events(tape)
         counts_e, counts_i = np.zeros(c.n_exc, dtype=np.int32), np.zeros(c.n_exc, dtype=np.int32)
         voltage_sum = np.zeros(c.n_exc)
@@ -260,7 +322,7 @@ class ReferenceNetwork:
             self.ge_i += self.pending_e * c.exc_to_inh
             self.gi_e += (self.pending_i.sum() - self.pending_i.astype(np.int64)) * c.inh_to_exc
             if substep == 0:
-                self.triplet_pre(synapses[bounds[i]:bounds[i + 1]], now, learn=learn)
+                on_pre(synapses[bounds[i]:bounds[i + 1]], now, learn=learn)
             if adapt:
                 self.theta *= math.exp(-dt / c.theta_tau)
             self.v_e, self.ge_e, self.gi_e = conductance_step(self.v_e, self.ge_e, self.gi_e,
@@ -282,7 +344,7 @@ class ReferenceNetwork:
             self.pending_e = (~blocked_e) & (self.v_e > c.threshold_e + self.theta - c.theta_offset)
             self.pending_i = (~blocked_i) & (self.v_i > c.threshold_i)
             self.v_e[self.pending_e], self.v_i[self.pending_i] = c.reset_e, c.reset_i
-            self.triplet_post(self.pending_e, end, learn=learn)
+            on_post(self.pending_e, end, learn=learn)
             self.last_inh[self.pending_i] = end
             if c.dynamics_version == 2:
                 self.release_e[self.pending_e] = tick + 1 + refractory_e

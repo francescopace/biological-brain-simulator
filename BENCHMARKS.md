@@ -1,10 +1,353 @@
 # Benchmark Notes
 
-These diagnostic benchmarks test whether biologically motivated local learning rules support useful behavior on controlled AI tasks. They are not leaderboard submissions.
+## MNIST results
 
-The measurements below come from successive protocols. Keep their evaluation rules attached to each result: the batch in `results/20260911-190006` predates the independent-image evaluation patch described here.
+On 5,000 images previously unused in this study, the three conductance-LIF networks reached **87.33% mean accuracy** (95% interval 86.57% to 88.07%). They learned with power-law STDP on 20,000 training images. The results below isolate two effects.
+
+- **More training.** With the same 1,000 calibration labels and 1,000 validation images, mean accuracy rose from [63.97% at 1,000 training images](#learning-curve-through-5000-images) to [85.47% at 10,000](#extending-training-to-10000-images) and [86.80% at 20,000](#extending-training-to-20000-images).
+- **More calibration labels.** At 20,000 images, we froze the networks and assigned neurons to digits using either 1,000 or 5,000 labels from the same training history. All three networks improved on every evaluation cohort.
+
+| Evaluation cohort | Images | 1,000 labels | 5,000 labels | Paired gain in percentage points (95% interval) |
+|---|---:|---:|---:|---:|
+| [Main validation](#calibrating-the-frozen-models-with-5000-labels) | 1,000 | 86.80% | 88.47% | +1.67 (+0.90 to +2.47) |
+| [Reused confirmation](#calibrating-the-frozen-models-with-5000-labels) | 1,000 | 85.93% | 86.80% | +0.87 (−0.03 to +1.77) |
+| [Previously unused images](#checking-the-two-assignments-on-unused-images) | 5,000 | 86.40% | **87.33%** | **+0.93 (+0.53 to +1.32)** |
+
+These are balanced samples from the MNIST training partition. The intervals reflect uncertainty over images for the three fixed networks and calibration sets. The official test partition remains unused in this study. The [published 87% result](#power-law-stdp-on-conductance-lif-v2) used a different protocol.
+
+The [optional frozen CPU kernel](#extending-training-to-20000-images) reduced inference time by a factor of 2.43 in a small Apple M2 comparison. A complete validation replay at 15,000 training images matched all 1.2 million spike counts. Training used the general kernel throughout.
+
+### Plan for 30,000 training images
+
+The next experiment will test whether 10,000 more training images can raise mean validation accuracy from **87.33% to 90%**. Reaching that target would require a gain of 2.67 percentage points.
+
+1. **Reserve the evaluation rows first.** The 20,000-image plan predates the latest 5,000-image evaluation. Extend the planner to verify the [holdout manifest](#checking-the-two-assignments-on-unused-images) against its parent and add those IDs to the exclusions before sampling. Exclude all 27,800 previously used rows and exact pixel duplicates. Draw 1,000 new training images per digit and verify 37,800 distinct IDs and pixel vectors across the study.
+2. **Change only training duration.** Resume the full states for seeds 301, 302 and 303. Keep 400 excitatory and 400 inhibitory cells, η = 0.001, the same retry rule and the current CPU backend. Save a checkpoint every 1,000 images. Evaluate at 25,000 and 30,000 images.
+3. **Keep the comparison paired.** Recompute neuron assignments at each evaluation checkpoint from the original 5,000 calibration images. Reuse the same 5,000 evaluation IDs and per-image Poisson seeds as at 20,000. These images now serve as repeated validation. Adapt the scoring code to load both sets of saved IDs before starting the run.
+4. **Report the endpoint.** Compare 30,000 against 20,000 on each network and report the mean paired change, a digit-stratified 95% bootstrap interval and 4 ↔ 9 errors. Treat 25,000 as an intermediate measurement. Track inactive neurons, retries and weight saturation to help explain any plateau.
+
+Keep the official test set separate until the training and calibration protocol is fixed. Report that evaluation separately from the validation curve. A larger network or a Metal backend would be a separate experiment.
+
+## Power-law STDP on conductance-LIF v2
+
+The target is the 400-excitatory-cell experiment in [Diehl and Cook, 2015, sections 2.3–3](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full). Their 87.0% result used three passes over 60,000 training images, a pass over all training labels for neuron assignment, and ten presentations of the 10,000 test images. The pilot here is a **short training-only comparison**. It uses no test images, voltage features or supervised classifier.
+
+### Learning rule
+
+`PowerLawConfig` selects [equation 3 on page 4](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/pdf). Each delayed input arrival increments its synapse's pre-trace by one. The trace decays exponentially between events. Only a postsynaptic spike updates the incoming weights.
+
+```text
+Δw = η (x_pre − x_target) (w_max − w)^μ
+w  = clip(w + Δw, 0, w_max)
+```
+
+The starting values are η = 0.01, x_target = 0.4, μ = 0.2, w_max = 1 and a 20 ms trace decay. The [authors' demo](https://github.com/peter-u-diehl/stdp-mnist/blob/master/Diehl%26Cook_spiking_MNIST.py#L288-L296) declares these constants but implements [triplet updates](https://github.com/peter-u-diehl/stdp-mnist/blob/master/Diehl%26Cook_spiking_MNIST.py#L330-L335). Mapping its offset and exponent to equation 3 is an experimental choice. These values have not been verified as the hyperparameters behind 87%. At the upper bound the power factor vanishes, so the primary run also tracks saturation. `ReferenceConfig` still selects triplet learning and retains the historical checkpoint schema.
+
+### Controlled comparison
+
+The experiment uses raw MNIST pixel rates, 784 inputs, 400 excitatory and 400 inhibitory cells, a 0.5 ms input grid, eight integration substeps, a 350 ms presentation and 150 ms of rest. Within each seed, all networks start with identical weights normalized to a sum of 78 per excitatory neuron and identical delays. Adaptive thresholds and input history persist through rest. The primary power-law arm gets no further normalization. The fixed-weight control keeps threshold adaptation. Triplet STDP normalizes before each attempt.
+
+Power-law determines the training retries for all three networks. A presentation with fewer than five excitatory spikes triggers a higher-intensity retry, with a ten-attempt limit. Control responses below five spikes are retained to preserve identical exposure. At evaluation each frozen network uses its own retry count with shared random draws keyed by seed, row and attempt. State resets between evaluation images. The input split seed is 20261214. Network seeds 301–303 share 1,000 training and 800 separate validation images.
+
+Readout calibration uses nested balanced training subsets of 100, 500 and 1,000 labels. A neuron takes the label with its highest average spike count. Silent neurons remain unassigned. The class with the highest mean count over its assigned neurons wins. All-zero scores abstain and count as errors. The primary measure is power-law minus the fixed-weight control at 1,000 labels. Intervals use 5,000 digit-stratified paired image resamples, keeping all seeds together within each image. They condition on these trained networks.
+
+### Reproduction
+
+Run from the repository root with the [project dependencies](README.md#quickstart) installed. The reported run used Python 3.14.7, NumPy 2.4.4 and scikit-learn 1.8.0. The optional C11 backend uses float64 arithmetic, disables fast math and floating-point contraction, and preserves the internal v2 clock. It requires a local compiler on macOS or Linux. For a NumPy pilot, omit the build and unset `BRAIN_NATIVE_LIF`. The later label and holdout commands require the frozen C kernel. The separate `BRAIN_NATIVE_HEUN` setting applies only to the Izhikevich simulator.
+
+```bash
+python -m examples.build_lif
+export BRAIN_NATIVE_LIF=1 BRAIN_DEVICE=cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+python -m examples.mnist_power_law plan --output results/lif-power
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_law run --output results/lif-power --seed "$seed"
+done
+python -m examples.mnist_power_law summarize --output results/lif-power
+```
+
+The plan pins the input arrays, row IDs, NumPy version, source snapshot and selected backend, including the native library hash when enabled. Each worker saves all three models together every 250 completed training images. Add `--resume` to an interrupted `run` command to continue from the last published group. Each complete readout cache can be reused. Summarization reloads the final checkpoints, checks cache hashes and recomputes predictions from the stored spikes. Inspect `summary.json` for the mean accuracy and paired differences and `seed_<n>/summary.json` for activity, assignments, weight statistics and retries.
+
+The follow-up below repeats the source power-law training, compares its final state hash against the saved checkpoint and gives a fourth network the same input events and retries. The only intervention is normalization before every training attempt. This exploratory comparison was prompted by weight concentration in the first checkpoints. Using `--normalize-power` in a new plan would let the normalized network determine retries and could change exposure.
+
+```bash
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_normalization run --source results/lif-power \
+    --output results/lif-power-normalized --seed "$seed"
+done
+python -m examples.mnist_power_normalization summarize --source results/lif-power \
+  --output results/lif-power-normalized
+```
+
+To check whether learning was too fast, we screened four lower rates using **training activity only**. After 250 training images with seed 301, 286 triplet neurons had fired at least once. Rates 0.002, 0.001, 0.0005 and 0.00025 recruited 250, 310, 328 and 347 neurons respectively. We chose the largest rate that recruited at least 90% as many cells as triplet, η = 0.001. The replay uses the original Poisson inputs and retry counts saved by the normalization experiment. It normalizes weights only at initialization.
+
+```bash
+python -m examples.mnist_power_rate --source results/lif-power \
+  --normalized results/lif-power-normalized --seed 301 --screen
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_rate --source results/lif-power \
+    --normalized results/lif-power-normalized --output results/lif-power-slow \
+    --seed "$seed" --eta 0.001
+done
+```
+
+Each replay writes a checkpoint, spike responses and `seed_<n>/summary.json`. Using `--power-eta 0.001` directly in a new `mnist_power_law plan` gives the lower rate control of retries. That is a separate experiment. The default remains 0.01 for reproducing the original comparison.
+
+### Results on 800 validation images
+
+The three workers completed 1,013, 1,019 and 1,019 training attempts respectively, including retries. The primary condition used η = 0.01 and applied normalization only at initialization. A neuron counts as active if it fired at least once during training, including rest. Accuracy is averaged across three networks on the same 800 validation rows.
+
+| Condition | 100 labels | 500 labels | 1,000 labels | Active cells out of 400 |
+|---|---:|---:|---:|---:|
+| Fixed weights, adaptive thresholds | 25.13% | 36.46% | 39.08% | 400 |
+| Triplet, normalization before each attempt | 45.71% | 51.96% | 54.54% | 393–396 |
+| Power-law, η = 0.01 | 36.38% | 36.17% | 34.88% | 99–127 |
+| Power-law, η = 0.01, repeated normalization | 38.38% | 37.17% | 37.17% | 62–65 |
+| Power-law, η = 0.001, matched retries | 52.46% | 63.08% | **63.67%** | 399 |
+
+At 1,000 labels, the original power-law rule at η = 0.01 scored **−4.21 percentage points** relative to the fixed-weight control (conditional 95% interval −6.58 to −1.88). Triplet gained **15.46 points** (+12.83 to +17.96). Triplet and the primary power-law arm differ in both the plasticity rule and the normalization schedule. Replaying all training events with normalization added to power-law reproduced the baseline state hashes and still left most neurons silent.
+
+Reducing η tenfold raised accuracy by 28.79 points under identical input exposure. The three networks reached 62.50%, 64.50% and 64.00%, gaining **24.58 points** over fixed weights (+21.92 to +27.17) and **9.13 points** over triplet (+7.00 to +11.38). These follow-ups reuse the pilot validation images and are exploratory.
+
+### Frozen evaluation on 1,000 additional images
+
+The second evaluation keeps the three lower-rate models and both controls per seed frozen, including their assignments from 1,000 labels. It samples 100 images per digit from the MNIST training partition with seed 20261215. It excludes all 1,800 pilot rows, exact pixel matches to those rows and duplicates within the new cohort. Earlier unrelated studies may have seen some of these images. The command verifies the saved assignments against the original spike responses before scoring the new images.
+
+```bash
+python -m examples.mnist_power_validation --source results/lif-power \
+  --rates results/lif-power-slow --output results/lif-power-validation --workers 3
+```
+
+| Frozen network | Seed 301 | Seed 302 | Seed 303 | Mean |
+|---|---:|---:|---:|---:|
+| Fixed weights, adaptive thresholds | 37.9% | 40.8% | 42.4% | 40.37% |
+| Triplet, normalization before each attempt | 56.5% | 59.6% | 45.1% | 53.73% |
+| Power-law, η = 0.001, matched retries | **62.9%** | **64.3%** | **64.7%** | **63.97%** |
+
+Power-law gained **23.60 percentage points** over fixed weights (conditional 95% interval +21.40 to +25.87) and **10.23 points** over triplet (+8.30 to +12.20). The intervals cover uncertainty across images for these particular networks. The three seeds share the same 1,000 images. All 9,000 predictions were independently reconstructed from saved spike counts and fixed neuron assignments.
+
+Digit accuracy for power-law ranged from 36.7% for 5 and 42.7% for 4 to 94.7% for 0 and 96.3% for 1. The most frequent error was predicting 9 for 4, in 69 of 300 presentations of 4 across the three seeds.
+
+### Learning curve through 5,000 images
+
+The three power-law networks at η = 0.001 continue directly from the states used for the 63.97% result above. We retain their weights, thresholds, traces and simulator time. The first 1,000 images used the matched retries from the original η = 0.01 experiment. For the next 4,000 images, each continued network requests a retry when it emits fewer than five excitatory spikes. We keep the training parameters unchanged, with no further weight normalization.
+
+The extension uses 400 additional training images per digit, sampled with seed 20261216. All three networks see the same set in independently shuffled orders. Selection excludes the original 1,000 training rows, both validation cohorts (800 and 1,000 rows), exact pixel duplicates of those images and duplicates within the new block. The intermediate blocks follow the random order. Only the full 4,000-image extension is balanced by design.
+
+At each checkpoint we freeze a copy, recompute neuron assignments using the original 1,000 labelled examples and evaluate the same second validation cohort with the same per-row Poisson draws. The 4,000 new labels are used only for stratified sampling and split checks. The primary comparison is the paired change from 1,000 to 5,000 training images. Intermediate checkpoints describe the trajectory. The fixed-weight and triplet controls stop at 1,000.
+
+Run after the three-seed pilot, rate replay and frozen evaluation above, with the same backend. The training loop can also run in separate terminals, one per seed.
+
+```bash
+python -m examples.mnist_power_curve plan --source results/lif-power \
+  --rates results/lif-power-slow --validation results/lif-power-validation \
+  --output results/lif-curve
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_curve train --output results/lif-curve --seed "$seed"
+done
+python -m examples.mnist_power_curve_report score --output results/lif-curve --workers 3
+python -m examples.mnist_power_curve_report summarize --output results/lif-curve
+```
+
+Add `--resume` to an interrupted training command. Use `score --completed 2000` with the same output directory to evaluate a single completed checkpoint across all seeds. The summary checks the saved responses and reconstructs the predictions. It includes per-digit accuracy, paired image bootstrap intervals and confusion matrices with true classes in rows and an extra column for abstentions.
+
+| Training images | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | Change from previous block |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 62.9% | 64.3% | 64.7% | 63.97% | — |
+| 2,000 | 73.1% | 70.8% | 73.6% | 72.50% | +8.53 pp |
+| 3,000 | 76.6% | 74.7% | 77.6% | 76.30% | +3.80 pp |
+| 4,000 | 79.8% | 77.1% | 79.1% | 78.67% | +2.37 pp |
+| 5,000 | 80.2% | 78.6% | 81.9% | **80.23%** | +1.57 pp |
+
+The paired gain from 1,000 to 5,000 was **16.27 percentage points** (conditional 95% interval +14.57 to +18.03). Differences use unrounded scores. All three networks improved at every checkpoint. The final training attempt counts, including retries, were 5,174, 5,185 and 5,201. All 400 excitatory neurons in each network fired during the final block. Across the five checkpoints, an independent calculation from the stored spikes reproduced all 15,000 predictions.
+
+Accuracy on digit 5 rose from 36.7% to 68.7%. Digit 4 improved from 42.7% to 60.7% and remained the hardest. At 5,000 images the networks predicted 9 for 4 on 73 occasions and 4 for 9 on 48, together accounting for 121 of 593 errors (20.4%). These are pooled decisions across three seeds on the same images. The 80.23% score measures validation accuracy on a reused cohort. A direct comparison with the published 87% requires the full training and test protocol.
+
+### Extending training to 10,000 images
+
+This run starts at the three saved 5,000-image checkpoints. Each network keeps its simulator clock and complete state, including adaptive thresholds, synaptic traces, weights and delays. The learning rate stays at 0.001. The new block contains 500 images per digit from the MNIST training partition (split seed 20261217). Selection excludes all previous training and validation rows in this study and exact pixel duplicates. Each seed shuffles the block independently. Each network still controls its own higher-intensity retries.
+
+The primary comparison is the change from 5,000 to 10,000 training images on the same 1,000 validation rows. At every checkpoint the frozen model assigns neurons to digits using exactly the original 1,000 labelled training images. The starting checkpoint size and the calibration budget now differ. The scoring code derives the budget from the calibration IDs.
+
+Run after the 5,000-image curve. The planner verifies the saved endpoint predictions against the spike cache, then writes a new directory. It leaves the original study unchanged. Use the same backend throughout.
+
+```bash
+python -m examples.mnist_power_extend --source results/lif-curve --output results/lif-10k
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_curve train --output results/lif-10k --seed "$seed"
+done
+python -m examples.mnist_power_curve_report score --output results/lif-10k --workers 3
+python -m examples.mnist_power_curve_report summarize --output results/lif-10k
+python -m examples.mnist_power_confirmation --source results/lif-curve \
+  --extension results/lif-10k --output results/lif-confirmation --workers 3
+```
+
+The last command checks both endpoints on another 1,000 images, 100 per digit (split seed 20261218). It excludes the 10,000 training images, both earlier validation cohorts and pixel duplicates. Each endpoint reuses its own frozen neuron assignments. The new labels are used only for stratified sampling and scoring. Intervals use paired image resampling across the same three seeds. Neither evaluation uses the canonical test split.
+
+| Training images | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | 4 → 9 | 9 → 4 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 5,000 | 80.2% | 78.6% | 81.9% | 80.23% | 73 | 48 |
+| 6,000 | 82.8% | 80.6% | 82.8% | 82.07% | 58 | 39 |
+| 7,000 | 84.0% | 81.5% | 86.1% | 83.87% | 51 | 32 |
+| 8,000 | 85.1% | 81.9% | 84.4% | 83.80% | 50 | 33 |
+| 9,000 | 86.3% | 82.5% | 85.3% | 84.70% | 54 | 39 |
+| 10,000 | 86.2% | 83.7% | 86.5% | **85.47%** | 51 | 34 |
+
+On the main validation cohort, doubling training from 5,000 to 10,000 images gained **5.23 percentage points** (conditional 95% interval +4.03 to +6.40). Gains use unrounded scores. Each confusion column counts errors across 300 decisions on 100 distinct images of that digit. Accuracy on 4 rose from 60.7% to 73.0%, and accuracy on 9 rose from 72.7% to 80.3%. Confusion between the two digits still accounts for 85 of the final 436 errors (19.5%).
+
+On the **separate confirmation cohort**, mean accuracy rose from 79.63% to **85.37%**, a gain of **5.73 points** (+4.40 to +7.03). The three final accuracies were 85.4%, 83.9% and 86.8%. Confusions between 4 and 9 fell from 119 to 81. The direction of the gain was consistent in all three networks on both cohorts. These estimates are conditional on the trained networks and calibration set. The published 87% result uses a different training and test protocol.
+
+The three networks used 10,223, 10,235 and 10,255 training attempts in total. The last 1,000 images required just 3, 5 and 3 extra attempts. All 400 excitatory neurons in each network fired during that block. About 45% of input weights were zero at the end, up from about 22.5% at 5,000. No weight reached the upper bound. An independent check of the raw MNIST data found 12,800 distinct row IDs and pixel vectors across training, the two validation cohorts and the new confirmation cohort.
+
+The confirmation sample is drawn after the extension plan is created. Its IDs are stored in the separate confirmation directory. If reusing that sample for future validation, exclude those IDs and their pixel duplicates from later training blocks. The extension planner automatically excludes the rows recorded in its parent training plan only.
+
+### Extending training to 20,000 images
+
+The three models resume at 10,000 images with their full state and the same learning rate of 0.001. The next block contains 1,000 images per digit (split seed 20261219). The planner reserves the separate confirmation cohort before selecting new training images. An independent comparison with the raw MNIST training partition verified that all 22,800 IDs and pixel vectors are distinct across training, the pilot validation set and the two evaluation cohorts.
+
+Each network saves its state every 1,000 images. Only the 15,000 and 20,000 checkpoints run the primary evaluation. Each evaluation uses the original 1,000 calibration labels and the same 1,000 validation images. This schedule requires 4,000 frozen image evaluations per network, down from 20,000 for scoring all ten checkpoints, excluding retries and verification. The primary comparison is the paired change from 10,000 to 20,000 images.
+
+Run after the 10,000-image study and its confirmation, with the same C backend and environment. The optional frozen kernel uses double precision, skips plasticity traces and keeps a circular buffer for delayed inputs. It leaves training unchanged. Add `--resume` to an interrupted training command. Use `--completed 15000` or `--completed 20000` with `score` to evaluate just one milestone as soon as all three states are saved.
+
+```bash
+python -m examples.lif_frozen
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_fast check --output results/lif-10k --seed "$seed"
+done
+python -m examples.mnist_power_batch plan --source results/lif-10k \
+  --confirmation results/lif-confirmation --output results/lif-20k
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_batch train --output results/lif-20k --seed "$seed"
+done
+python -m examples.mnist_power_fast score --output results/lif-20k --workers 3
+python -m examples.mnist_power_curve_report summarize --output results/lif-20k
+```
+
+On the M2, the preflight used 24 validation images per network, prioritizing retries. Each pass included 72 network–image pairs and 15 extra presentations. After warm-up, the general C and frozen C kernels ran in A/B/B/A order on the same inputs. Across networks, the sum of median thread CPU times fell from **4.51 s to 1.86 s** (2.43×). Elapsed times fell from 4.61 s to 1.90 s (2.42×). Spike counts, mean voltages and attempts matched exactly, and model hashes were unchanged. This measures inference on a small sample. It does not measure total training time.
+
+The accelerated scorer checks the first image and the image with the most attempts in each split against the general kernel before publishing a new response cache. The standard scorer then recomputes assignments and predictions. A separate replay of all 1,000 validation rows on each 15,000-image model with the general C kernel matched all 1,200,000 spike counts and the attempt counts for all 3,000 predictions (3,002 presentations). To skip the optimized kernel, omit the frozen build and preflight and use `examples.mnist_power_curve_report score` in a fresh run.
+
+| Training images | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | 4 → 9 | 9 → 4 |
+|---:|---:|---:|---:|---:|---:|---:|
+| 10,000 | 86.2% | 83.7% | 86.5% | 85.47% | 51 | 34 |
+| 15,000 | 86.0% | 85.6% | 86.8% | 86.13% | 38 | 44 |
+| 20,000 | 87.5% | 85.9% | 87.0% | **86.80%** | 38 | 42 |
+
+On the main validation cohort the three networks gained 1.3, 2.2 and 0.5 percentage points from 10,000 to 20,000. The mean gain was **1.33 points** (conditional paired 95% interval +0.17 to +2.47). The last 5,000 images alone gained 0.67 points (−0.23 to +1.53). Two networks reached 87%, while the mean remained 0.20 points below that reference. The paper's test protocol differs from this training-only validation.
+
+On the **reused confirmation cohort**, the three final scores were 85.2%, 86.1% and 86.5%. The mean went from 85.37% to **85.93%**, a gain of **0.57 points** from unrounded scores (−0.50 to +1.67). Only seed 302 improved here. The intervals condition on the trained networks and calibration images. The evidence for a gain is weaker on this cohort. Confusions between 4 and 9 fell from 85 to 80 on the main cohort and rose from 81 to 96 on the confirmation cohort, each out of 600 decisions on these two digits.
+
+The new training block required 22, 18 and 18 retries. All 400 excitatory neurons in each network fired during the final 1,000 images. Across the three networks, the share of zero input weights rose from 45.25% to 68.70%. At the end, 969 of 940,800 input weights had reached the upper bound (0.10%).
+
+To rebuild the [README preview](README.md#mnist-preview), run `python docs/mnist_preview.py` from the repository root after completing these steps. For each digit, the figure selects the assigned neuron with the most spikes on that digit's calibration images at 1,000 examples in seed 301. It follows those same ten neurons through 20,000 examples. Each panel maps 784 incoming weights to a 28 × 28 grid on a common scale from 0 to 1.
+
+For a secondary check at 20,000, reuse the confirmation sample from the 10,000-image study. Reconstruct it from the **parent** plan and verify the original IDs before evaluation. No new label enters calibration. The following reproduces the comparison with the frozen kernel.
+
+```python
+from pathlib import Path
+import numpy as np
+from examples import lif_frozen, mnist_power_curve as curve, mnist_power_law as pilot
+from examples.mnist_paper_fresh_evaluation import class_predictions
+from examples.mnist_power_confirmation import cohort
+from examples.mnist_power_curve_report import score_checkpoint
+from examples.mnist_replication_summary import paired_effect
+
+root, saved = Path("results/lif-20k"), Path("results/lif-confirmation")
+plan, data, digest = curve.load_plan(root)
+_, parent, previous = curve.load_plan(Path("results/lif-10k"))
+manifest, baseline = (pilot.read(saved / name) for name in ("plan.json", "summary.json"))
+assert plan["parent_sha256"] == previous == manifest["extension"]
+assert plan["confirmation_sha256"] == pilot.sha(saved / "plan.json") == baseline["plan_sha256"]
+x, y, ids = cohort(parent, per_class=manifest["per_class"], split_seed=manifest["split_seed"])
+np.testing.assert_array_equal(ids, manifest["ids"])
+assert np.isin(ids, data["excluded_ids"]).all() and plan["seeds"] == manifest["seeds"]
+pred = []
+for seed in plan["seeds"]:
+    row = score_checkpoint(root, plan, data, digest, seed, 20000, verify=True)
+    model, _ = curve.restore(root, plan, digest, seed, 20000)
+    spikes, _, _ = lif_frozen.frozen_responses(model, x, ids, seed=seed + 100000)
+    pred.append(class_predictions(spikes, row["results"]["budgets"]["1000"]["assignments"]))
+hits = np.asarray(pred) == y
+print(hits.mean(), hits.mean(axis=1))
+print(paired_effect(hits.astype(int) - (np.asarray(baseline["predictions"][-1]) == y), y))
+```
+
+### Calibrating the frozen models with 5,000 labels
+
+This comparison holds each 20,000-image model fixed and varies only the training labels used for neuron assignment. The smaller set contains the original 100 images per digit. The larger one includes the entire next block of 400 training images per digit from the first curve. This gives 500 examples per digit without taking any rows from validation, confirmation or the canonical test split.
+
+Run after the 20,000-image study with the frozen C kernel built. The command checks the three study plans, reloads the original calibration and validation spikes, and measures the 4,000 additional calibration images using the **20,000-image weights**. It reconstructs the reserved confirmation sample from the 10,000-image plan. Both budgets share the same spike counts on every common image. The original assignments and primary predictions must reproduce exactly.
+
+```bash
+python -m examples.mnist_power_labels \
+  --first results/lif-curve --second results/lif-10k --current results/lif-20k \
+  --confirmation results/lif-confirmation --output results/lif-labels --workers 3
+```
+
+The output directory contains a plan, one response cache per network and `summary.json`. Rerunning the command verifies the saved results. The primary comparison is the difference in validation accuracy between the two budgets. Both 1,000-image evaluation cohorts have been used before. Paired 95% intervals resample images within digits, keeping the three networks together. They condition on these networks and the selected calibration images.
+
+| Cohort | Labels | Seed 301 | Seed 302 | Seed 303 | Mean | 4 → 9 | 9 → 4 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Validation | 1,000 | 87.5% | 85.9% | 87.0% | 86.80% | 38 | 42 |
+| Validation | 5,000 | 88.7% | 88.4% | 88.3% | **88.47%** | 35 | 31 |
+| Confirmation | 1,000 | 85.2% | 86.1% | 86.5% | 85.93% | 40 | 56 |
+| Confirmation | 5,000 | 86.5% | 86.6% | 87.3% | **86.80%** | 43 | 40 |
+
+Assignments changed for 33, 33 and 36 of the 400 neurons in the three networks. Validation gained **1.67 percentage points** (+0.90 to +2.47). Of 3,000 decisions, 88 errors became correct and 38 correct answers became errors. Confirmation gained **0.87 points** (−0.03 to +1.77), with 90 errors corrected and 64 introduced. Each network improved on both cohorts. The confirmation interval includes zero. A separate calculation reproduced all assignments, predictions and intervals from cached spikes, and the original confirmation spikes and attempts matched exactly.
+
+### Checking the two assignments on unused images
+
+The two means with 5,000 labels fell on opposite sides of 87%, so we added a follow-up check. Before seeing its predictions we fixed a sample of 5,000 different images from the training partition (500 per digit, split seed 20261220). Sampling excludes all 22,800 rows already used by the power-law study and their pixel duplicates. This check uses the two previously saved assignments. Both share the same frozen response for each image and network.
+
+```bash
+python -m examples.mnist_power_holdout --current results/lif-20k \
+  --labels results/lif-labels --output results/lif-labels/holdout --workers 3
+```
+
+The new IDs are in `results/lif-labels/holdout/plan.json`. Keep them and their pixel duplicates out of future training blocks when using this cohort for validation. The 20,000-image plan predates this check and does not include these additional exclusions.
+
+| Calibration labels | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | Conditional 95% interval |
+|---:|---:|---:|---:|---:|---:|
+| 1,000 | 86.90% | 86.40% | 85.90% | 86.40% | 85.66% to 87.14% |
+| 5,000 | 87.68% | 87.58% | 86.72% | **87.33%** | 86.57% to 88.07% |
+
+The paired gain was **0.93 percentage points** (+0.53 to +1.32). Across 15,000 decisions on 5,000 images, the expanded calibration corrected 467 errors and introduced 328. Confusions of 9 with 4 fell from 205 to 132, while confusions of 4 with 9 fell from 203 to 199. Each direction has 1,500 decisions. An independent replay checked all 27,800 IDs and pixel vectors for uniqueness and reproduced the 30,000 predictions across both budgets.
+
+The gain is positive throughout the paired interval. The 87.33% point estimate exceeds 87%, but its own interval includes 87%. The intervals account for shared images across networks and condition on the trained models and calibration set. The canonical MNIST test split remains unused in this experiment.
+
+The holdout summary stores predictions for both budgets, the interval for the gain and the accuracy interval for 5,000 labels. To reproduce the accuracy intervals for both budgets from the saved predictions, run the following from the repository root.
+
+```python
+from pathlib import Path
+import numpy as np
+from examples import mnist_power_curve as curve, mnist_power_law as pilot
+from examples.mnist_power_confirmation import cohort
+from examples.mnist_replication_summary import paired_effect
+
+root = Path("results/lif-labels/holdout")
+plan, result = (pilot.read(root / name) for name in ("plan.json", "summary.json"))
+_, data, digest = curve.load_plan(Path("results/lif-20k"))
+assert digest == plan["current_sha256"] and pilot.sha(root / "plan.json") == result["plan_sha256"]
+_, y, ids = cohort(data, per_class=plan["per_class"], split_seed=plan["split_seed"])
+np.testing.assert_array_equal(ids, plan["ids"])
+for budget, pred in zip(result["budgets"], result["predictions"]):
+    correct = np.asarray(pred) == y
+    print(budget, 100 * correct.mean(), paired_effect(correct, y)["conditional_image_bootstrap_95_pp"])
+```
+
+### Native runtime check
+
+In a short NumPy/C/C/NumPy check with seed 301 and the first five training images, median time for power-law training fell from 1.56 to 0.25 seconds (6.2×). Frozen evaluation of the same images fell from 1.14 to 0.20 seconds (5.8×). Each training image had one presentation and rest. Both rules reproduced the NumPy training state hashes, spike counts, voltage features and inference attempt counts exactly on this host. Timing includes Poisson generation. Different math libraries can round elementary functions differently. The short check does not establish a speedup or trajectory equivalence for long runs.
 
 ## December MNIST protocol
+
+The following Izhikevich experiments and historical runs use different protocols. In particular, the batch in `results/20260911-190006` predates the independent-image evaluation patch.
 
 As of 2026-12-12, `examples.mnist_benchmark` uses arrival-timed feedforward pair STDP, E→I weight 64, and a labelled ridge readout. The simulator's general plasticity rules are unchanged. The earlier studies below retain their original settings and scores.
 
@@ -1207,7 +1550,8 @@ The following measurements would test claims that classification accuracy alone 
 
 ### Accuracy improvements
 
-- **MNIST learning** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
+- **Conductance-LIF v2** — [continue training to 30,000 images](#plan-for-30000-training-images) with the calibration budget held at 5,000 labels.
+- **Izhikevich simulator** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
 
 ### Qualitative advantages over conventional ML
 

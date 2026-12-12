@@ -1,9 +1,20 @@
 # Biological Brain Simulator
 
-An open-source, research-oriented simulator for studying biologically inspired learning in spiking neural systems.
-The project combines spiking neurons, synaptic plasticity, structural growth, memory / replay, oscillations, and full-state persistence in a single experimental framework.
+An open-source simulator for studying how spiking neural networks learn through local changes in their connections. It supports synaptic plasticity, structural growth, memory replay, oscillations and full-state checkpoints.
 
-The simulator is an experimental sandbox for testing whether local learning rules and biologically motivated dynamics can support nontrivial behavior on controlled AI tasks. It does not claim to model a whole brain faithfully.
+## MNIST preview
+
+**87.33% mean accuracy on 5,000 held-out images** across three spiking networks. Each network learned from 20,000 images using power-law STDP. We then used 5,000 labels from those training images to associate neurons with digits. Classification uses spike counts alone.
+
+![Input weights of ten neurons in the same network after 1,000, 5,000, 10,000 and 20,000 training images. Digit shapes emerge as learning progresses.](docs/mnist-weights.png)
+
+Each column follows one neuron in network 301. Brighter pixels indicate stronger input connections. The digit above each column is the neuron's assignment after the first 1,000 images.
+
+With the weights frozen, increasing calibration from 1,000 to 5,000 labels raised accuracy from **86.40% to 87.33%** on the same images. The 95% interval for the gain was **+0.53 to +1.32 percentage points**. The evaluation images came from the MNIST training partition. This experiment has not used the official test set.
+
+**Next experiment** — Continue the same three networks to 30,000 images with the same 5,000 calibration labels. The target is 90% mean validation accuracy.
+
+[Results and limitations](BENCHMARKS.md#mnist-results) · [Plan for 30,000 images](BENCHMARKS.md#plan-for-30000-training-images) · [Quickstart](#quickstart)
 
 ## Modeling scope
 
@@ -56,9 +67,29 @@ python examples/iris_benchmark.py      # classification benchmark
 python examples/grid_nav_benchmark.py  # grid navigation benchmark
 ```
 
-### Restarting MNIST experiments
+### MNIST with spike-only classification
 
-Start with a small paired study. The first run downloads MNIST from OpenML and caches it in `.sklearn_data/`. This study uses 100 training images, 50 labels from those images and 100 separate validation images. All 200 images come from the canonical training partition.
+The conductance-LIF v2 experiment compares power-law STDP, triplet STDP and a fixed-weight control. It uses 400 excitatory and 400 inhibitory cells. Digit labels are used after training to assign neurons to classes. Classification uses only the mean spike count within each assigned class.
+
+The first run downloads MNIST from OpenML and caches it in `.sklearn_data/`. To try one seed with the optional C11 backend on macOS or Linux, run the following from the repository root.
+
+```bash
+python -m examples.build_lif
+export BRAIN_NATIVE_LIF=1
+python -m examples.mnist_power_law plan --output results/lif-one --seeds 301 --power-eta 0.001
+python -m examples.mnist_power_law run --output results/lif-one --seed 301
+python -m examples.mnist_power_law summarize --output results/lif-one
+```
+
+For NumPy, skip the build and leave `BRAIN_NATIVE_LIF` unset for all stages. The default plan trains on 1,000 images and scores 800 separate validation images from the training partition. The three label budgets reuse the same frozen responses. An interrupted worker can resume from its last complete training checkpoint with `run --output results/lif-one --seed 301 --resume`. Use the same backend, source files and NumPy version.
+
+This example uses the learning rate that reached **63.67%** in the [three-seed pilot](BENCHMARKS.md#results-on-800-validation-images). Here the lower rate determines training retries. For the exact comparison with identical training inputs and retries across rates, follow the [reproduction steps](BENCHMARKS.md#reproduction) starting at the default rate of 0.01.
+
+To reproduce the preview, follow the [three-seed protocol](BENCHMARKS.md#reproduction) through [20,000 training images](BENCHMARKS.md#extending-training-to-20000-images), then [compare calibration budgets](BENCHMARKS.md#calibrating-the-frozen-models-with-5000-labels) and [evaluate the held-out images](BENCHMARKS.md#checking-the-two-assignments-on-unused-images). The single-seed example above is a smaller run.
+
+### MNIST with the main Izhikevich simulator
+
+Start with a small paired study. This study uses 100 training images, 50 labels from those images and 100 separate validation images. All 200 images come from the canonical training partition.
 
 ```bash
 BRAIN_DEVICE=cpu python -m examples.mnist_learning_check --output results/screen \
@@ -107,53 +138,16 @@ Leave `BRAIN_NATIVE_HEUN` unset for the standard NumPy path. If the requested li
 ```bash
 python -m pip install pytest
 BRAIN_DEVICE=cpu python -m pytest -q -rs
-# After building the optional kernel
+# Optional native LIF tests
+python -m examples.build_lif
+python -m examples.lif_frozen
+BRAIN_DEVICE=cpu BRAIN_NATIVE_LIF=1 python -m pytest -q -rs
+# After building the optional Heun kernel
 BRAIN_DEVICE=cpu BRAIN_NATIVE_HEUN=1 python -m pytest -q -rs
 ```
 
 Tests that require the compiled kernel, CUDA or MPS skip when the corresponding backend is unavailable. The dataset cache, compiled library and experiment outputs under `results/` are excluded from Git. Keep a copy of the complete study directory to preserve checkpoints, predictions, row IDs and source snapshots.
 
-## Project structure
-
-```
-src/
-├── __init__.py      # Public API re-exports
-├── neuron.py        # Neuron types and Izhikevich parameters
-├── integration.py   # Stable Heun dynamics, CPU loop and legacy Euler compatibility
-├── heun_native.py   # Optional CPU kernel loader and input checks
-├── heun_native.c    # Float32 Heun integration
-├── synapse.py       # Neurotransmitter types and properties
-├── device.py        # Compute device selection (CPU/MPS/CUDA)
-├── region.py        # Brain region (vectorized PyTorch tensors)
-├── brain.py         # Top-level orchestrator + inter-region projections
-├── plasticity.py    # STDP, R-STDP, homeostatic, metaplasticity (BCM)
-├── growth.py        # Neurogenesis, synaptogenesis, pruning, apoptosis
-├── memory.py        # Memory traces, consolidation, pattern completion
-├── stimulus.py      # Sensory encoding (rate/temporal/population coding)
-├── oscillator.py    # Brain oscillations (theta/alpha/beta/gamma)
-├── morphology.py    # Multi-compartment neuron morphology
-└── persistence.py   # Full brain serialization and deserialization
-
-examples/
-├── association_demo.py       # Pavlovian conditioning with spiking neurons
-├── growth_demo.py            # A brain that grows from scratch
-├── iris_benchmark.py         # Iris classification with R-STDP
-├── grid_nav_benchmark.py     # Grid navigation with R-STDP
-├── mnist_benchmark.py        # Unsupervised STDP with a labelled MNIST readout
-├── mnist_arrival_stdp.py     # Pair STDP using per-delay spike arrival history
-├── mnist_learning_check.py   # Paired training controls, checkpoints and readout probes
-├── mnist_paper_check.py      # Separate conductance-LIF reference pilot
-├── build_heun.py             # Explicit local build of the C kernel
-├── heun_kernel_check.py      # Training and inference parity and timings
-├── mnist_diagnosis.py        # MNIST diagnosis: readout / inhibition / STDP / theta sweeps
-├── fewshot_benchmark.py      # Few-shot learning: SNN vs MLP data efficiency
-├── forgetting_benchmark.py   # Catastrophic forgetting: sequential task retention
-├── degradation_benchmark.py  # Graceful degradation: robustness to neuron damage
-├── sleep_benchmark.py        # Sleep/replay: consolidation benefit measurement
-└── growth_benchmark.py       # Growth vs fixed: structural plasticity ablation
-
-BENCHMARKS.md              # Experimental protocols, results and limitations
-```
 
 ## Usage
 
@@ -233,15 +227,16 @@ The restriction applies to both existing eligibility and new spikes. Dopamine fo
 
 ## Experimental results
 
-The repository includes three reference benchmark protocols. Their validation status differs:
+The benchmarks below use different datasets and validation protocols.
 
 | Benchmark | Script | Main question | Current status |
 |---|---|---|---|
 | Iris classification | `examples/iris_benchmark.py` | Can reward-modulated local plasticity solve a standard supervised classification task? | Revalidated at 90% spike-only test accuracy (27/30), one seed; epoch selected on separate validation data |
 | Grid navigation | `examples/grid_nav_benchmark.py` | Can the simulator learn a usable control policy with reward-modulated spiking dynamics? | Calibrated readout solves all 24 starts entirely through spikes on three seeds; mean 4.25 steps across seeds in the fixed 5×5 world |
-| MNIST | `examples/mnist_benchmark.py` | Can unsupervised plasticity improve digit recognition? | The decoder improves on frozen networks. Two short paired studies show no consistent spike-only gain from STDP. Full test evaluation pending. |
+| MNIST, Izhikevich | `examples/mnist_benchmark.py` | Can unsupervised plasticity improve digit recognition? | The decoder improves on frozen networks. Two short paired studies show no consistent spike-only gain from STDP. Full test evaluation pending. |
+| MNIST, conductance-LIF v2 | `examples/mnist_power_law.py`, `examples/mnist_power_batch.py`, `examples/mnist_power_labels.py` | Can power-law STDP improve classification from spikes alone? | At 1,000 training images, [63.97% versus 40.37% for fixed weights](BENCHMARKS.md#frozen-evaluation-on-1000-additional-images). At 20,000, [87.33% on 5,000 held-out images with 5,000 calibration labels](BENCHMARKS.md#checking-the-two-assignments-on-unused-images). |
 
-On three frozen networks trained in September, the updated decoder raised mean validation accuracy from **51.42% to 69.88%** with the same 100 labels. The matched control without STDP reached **70.71%**. In two new, disjoint training/validation splits, arrival-timed STDP changed spike-only accuracy by **+1.67** and **−2.00** percentage points relative to normalization alone. Both paired intervals include zero. See the [current protocol and measurements](BENCHMARKS.md#december-mnist-protocol).
+On three frozen Izhikevich networks trained in September, the updated decoder raised mean validation accuracy from **51.42% to 69.88%** with the same 100 labels. The matched control without STDP reached **70.71%**. In two new, disjoint training/validation splits, arrival-timed STDP changed spike-only accuracy by **+1.67** and **−2.00** percentage points relative to normalization alone. Both paired intervals include zero. See the [current protocol and measurements](BENCHMARKS.md#december-mnist-protocol).
 
 ### Earlier MNIST studies
 
@@ -249,7 +244,7 @@ The [voltage-centering study](BENCHMARKS.md#decoder-only-voltage-centering-scree
 
 The [conductance-LIF pilot](BENCHMARKS.md#isolated-conductance-lif-reference-pilot) used a separate simulator with triplet STDP. Its v1 networks showed a consistent gain with a spike-based classifier. [Train-only decoder selection](BENCHMARKS.md#train-only-spikevoltage-decoder-selection) improved the combined readout, which reached **69.27%** on [1,000 additional validation images](BENCHMARKS.md#frozen-decoder-evaluation-on-fresh-mnist-images). The advantage over the initial network was small and uncertain.
 
-The [timing audit](BENCHMARKS.md#deterministic-spike-timing-and-refractory-audit) led to [v2 dynamics](BENCHMARKS.md#corrected-reference-dynamics-v2), which use integer refractory deadlines and finer internal steps. [Matched training](BENCHMARKS.md#matched-v1v2-early-training-check) remains sensitive to timestep size. The [20-image v2 check](BENCHMARKS.md#cpu-kernels-and-frozen-inference) verifies classification on saved checkpoints. A full v2 accuracy study is still pending.
+The [timing audit](BENCHMARKS.md#deterministic-spike-timing-and-refractory-audit) led to [v2 dynamics](BENCHMARKS.md#corrected-reference-dynamics-v2), which use integer refractory deadlines and finer internal steps. [Matched training](BENCHMARKS.md#matched-v1v2-early-training-check) remains sensitive to timestep size. The [20-image v2 check](BENCHMARKS.md#cpu-kernels-and-frozen-inference) verified the classifiers before the [power-law pilot](BENCHMARKS.md#power-law-stdp-on-conductance-lif-v2).
 
 ## Computational performance
 
@@ -277,5 +272,5 @@ This project is licensed under the [MIT License](LICENSE).
 ## Author
 
 **Francesco Pace**  
-Email: [francesco.pace@gmail.com](mailto:francesco.pace@gmail.com)
+Email: [francesco.pace@gmail.com](mailto:francesco.pace@gmail.com)  
 LinkedIn: [linkedin.com/in/francescopace](https://www.linkedin.com/in/francescopace/)
