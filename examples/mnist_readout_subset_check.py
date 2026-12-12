@@ -99,7 +99,7 @@ def load_dataset(study):
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(REPO / ".sklearn_data"))
     data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64),
-        LearningConfig(**study["signature"]["config"]),
+        LearningConfig.from_study(study["signature"]["config"]),
         excluded_ids=study["signature"].get("excluded_ids", []))
     assert data.manifest == study["dataset"]
     return data
@@ -175,11 +175,11 @@ def run_seed(output, seed):
     data = load_dataset(study)
     assert data.train_y.tolist() == plan["train_y"]
     assert data.validation_y.tolist() == plan["validation_y"]
-    config = LearningConfig(**plan["config"])
+    config = LearningConfig.from_study(plan["config"])
     assert config.ridge_alpha == 1.
     assert torch.get_num_threads() == 1
     rows = {r["condition"]: r for r in study["results"] if r["seed"] == seed}
-    assert set(rows) == set(CONDITIONS)
+    assert set(CONDITIONS) <= set(rows)
     subsets = np.asarray(plan["subset_indices"], dtype=np.int64)
     payload = {"complete": False, "seed": seed, "started_at": time.time(),
                "plan_sha256": plan_hash, "results": {}}

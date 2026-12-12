@@ -20,8 +20,11 @@ import torch
 from src.region import MAX_DELAY_STEPS
 
 
+LEARNING_RULES = ("pair_arrival", "pair", "post_trace")
+
+
 def validate_learning_rule(rule, tau, target):
-    if rule not in ("pair", "post_trace"):
+    if rule not in LEARNING_RULES:
         raise ValueError("Unknown MNIST learning rule")
     if not math.isfinite(tau) or tau <= 0:
         raise ValueError("Trace tau must be finite and positive")

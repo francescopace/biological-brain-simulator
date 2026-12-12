@@ -160,7 +160,8 @@ def test_training_fast_path_matches_original_loop_including_rng(small_mnist, mon
         return original_indices(brain)
 
     monkeypatch.setattr(mn, "excitatory_cortex_indices", indices)
-    assert mn.train_unsupervised(optimized, X, epochs=2, train_present_steps=30, log_every=0) == target
+    assert mn.train_unsupervised(optimized, X, epochs=2, train_present_steps=30,
+                                 learning_rule="pair", log_every=0) == target
     assert len(calls) == 1  # Only compute_norm_target.
     assert_same_simulation(reference, optimized)
     assert not torch.equal(optimized.projections[0].syn_weight, small_mnist.projections[0].syn_weight)

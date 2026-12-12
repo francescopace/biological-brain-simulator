@@ -137,6 +137,9 @@ def select_candidates(counts, candidates):
 
 
 def make_plan(source, output):
+    # Training-only snapshots import the decoder helpers without the pilot CLI.
+    from examples.mnist_paper_paths import decoder_plan_paths, pilot_checkpoint
+
     if output.exists():
         raise FileExistsError(output)
     source = source.resolve()
@@ -162,7 +165,7 @@ def make_plan(source, output):
             cache = source / f"seed_{seed}" / f"{condition}-responses.npz"
             assert sha256(cache) == row["cache_sha256"]
             files[str(cache)] = row["cache_sha256"]
-            checkpoint = str(Path(row["checkpoint_path"]).resolve())
+            checkpoint = str(pilot_checkpoint(row["checkpoint_path"], source))
             assert directory_digest(checkpoint) == row["checkpoint_sha256"]
             checkpoints[checkpoint] = row["checkpoint_sha256"]
             with np.load(cache, allow_pickle=False) as data:
@@ -177,6 +180,7 @@ def make_plan(source, output):
     for name, digest in hashes.items():
         assert sha256(REPO / name) == digest == sha256(source / "source_snapshot" / name)
     hashes["examples/mnist_paper_readout_tuning.py"] = sha256(__file__)
+    hashes["examples/mnist_paper_paths.py"] = sha256(REPO / "examples/mnist_paper_paths.py")
     plan = {"created_at": time.time(), "source_root": str(source), "seeds": old_plan["seeds"],
             "rows": rows, "input_files": files, "checkpoints": checkpoints, "source_sha256": hashes,
             "readout_ids": readout_ids, "validation_ids": validation_ids, "readout_y": labels.tolist(),
@@ -189,12 +193,14 @@ def make_plan(source, output):
         destination = output / "source_snapshot" / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_bytes((REPO / name).read_bytes())
-    atomic_json(output / "plan.json", plan)
+    atomic_json(output / "plan.json", decoder_plan_paths(plan, output, for_storage=True))
     print(f"PLANNED: {len(rows)} frozen networks, 49 candidates, 15 training-only folds", flush=True)
 
 
 def checked_plan(output):
-    plan = json.loads((output / "plan.json").read_text())
+    from examples.mnist_paper_paths import decoder_plan_paths
+
+    plan = decoder_plan_paths(json.loads((output / "plan.json").read_text()), output, for_storage=False)
     for name, digest in plan["source_sha256"].items():
         assert sha256(REPO / name) == digest == sha256(output / "source_snapshot" / name)
     for path, digest in plan["input_files"].items():
@@ -223,7 +229,7 @@ def select(output):
         choices = select_candidates(counts, plan["candidates"])
         artifact = destination / f"seed_{row['seed']}-{row['condition']}-cv.npz"
         np.savez_compressed(artifact, predictions=predictions, correct_counts=counts)
-        entry = {"seed": row["seed"], "condition": row["condition"], "cv_path": str(artifact),
+        entry = {"seed": row["seed"], "condition": row["condition"], "cv_path": str(artifact.relative_to(output)),
                  "cv_sha256": sha256(artifact), "choices": choices,
                  "candidate_correct_counts": counts.tolist(), "heldout_predictions_per_candidate": 300}
         result["results"].append(entry)
@@ -236,6 +242,8 @@ def select(output):
 
 
 def evaluate(output):
+    from examples.mnist_paper_paths import tuning_output
+
     plan = checked_plan(output)
     selection = json.loads((output / "selection.json").read_text())
     assert selection["complete"] and selection["plan_sha256"] == sha256(output / "plan.json")
@@ -250,9 +258,10 @@ def evaluate(output):
     assert len(selection["results"]) == len(plan["rows"])
     for row, selected in zip(plan["rows"], selection["results"]):
         assert (row["seed"], row["condition"]) == (selected["seed"], selected["condition"])
-        assert sha256(selected["cv_path"]) == selected["cv_sha256"]
+        cv_path = tuning_output(selected["cv_path"], output)
+        assert sha256(cv_path) == selected["cv_sha256"]
         counts = np.asarray(selected["candidate_correct_counts"])
-        with np.load(selected["cv_path"], allow_pickle=False) as cv:
+        with np.load(cv_path, allow_pickle=False) as cv:
             np.testing.assert_array_equal(cv["correct_counts"], counts)
             for j, fold in enumerate(plan["folds"]):
                 ids = fold["heldout"]
@@ -286,7 +295,7 @@ def evaluate(output):
                 state = {k: saved[f"{name}__{k}"] for k in ("mean", "scale", "weights", "coef", "intercept", "classes")}
                 np.testing.assert_array_equal(predict_state(state, valid), methods[name]["predictions"])
         result["results"].append({"seed": row["seed"], "condition": row["condition"], "methods": methods,
-                                  "decoder_path": str(artifact), "decoder_sha256": sha256(artifact)})
+                                  "decoder_path": str(artifact.relative_to(output)), "decoder_sha256": sha256(artifact)})
         print(f"SCORED seed={row['seed']} {row['condition']}: " + json.dumps(
             {k: v["accuracy"] for k, v in methods.items()}), flush=True)
     result["mean_accuracy"] = {condition: {name: float(np.mean([r["methods"][name]["accuracy"]

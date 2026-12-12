@@ -60,9 +60,10 @@ def main():
     if args.output.exists():
         parser.error("Use a new output directory")
     study = json.loads((args.study / "summary.json").read_text())
-    config = LearningConfig(**study["signature"]["config"])
+    config = LearningConfig.from_study(study["signature"]["config"])
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff", data_home=".sklearn_data")
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config,
+                           excluded_ids=study["signature"].get("excluded_ids", []))
     del raw
     assert data.manifest == study["dataset"]
     brain = load_brain(args.study / "seed_101/initial/checkpoints/sample_00000000/brain")
@@ -106,7 +107,8 @@ def main():
             start = time.perf_counter()
             with patch.object(mn, "REST_STEPS", config.rest_steps):
                 mn.train_unsupervised(model, data.train_X[:20], epochs=1,
-                                      train_present_steps=config.train_steps, seed=101, log_every=0)
+                                      train_present_steps=config.train_steps, seed=101, log_every=0,
+                                      learning_rule=config.learning_rule)
             row = {"sparse": sparse, "wall_s": time.perf_counter() - start,
                    "state_sha256": simulation_digest(model)}
             result["training"].append(row)

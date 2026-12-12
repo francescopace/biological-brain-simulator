@@ -1,9 +1,13 @@
 import copy
 from dataclasses import replace
+import json
+from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
+from examples import mnist_paper_check as pilot
 from examples.mnist_paper_check import decoders, train_pair, weight_diagnostics
 from examples.mnist_paper_reference import ReferenceConfig, ReferenceNetwork
 
@@ -49,3 +53,47 @@ def test_weight_diagnostics_are_read_only_and_report_identity():
     assert 0 < diagnostics['mean_off_diagonal_weight_cosine'] < 1
     assert 0 < diagnostics['mean_normalized_weight_entropy'] < 1
     assert model.state_digest() == before
+
+
+@pytest.mark.parametrize("shared", [True, False])
+def test_pilot_from_fresh_learning_studies_without_historical_preflight(tmp_path, monkeypatch, shared):
+    repo = tmp_path / "clean-repo"
+    monkeypatch.setattr(pilot, "REPO", repo)
+    (repo / "examples").mkdir(parents=True)
+    for filename in ("iris_benchmark.py", "mnist_paper_reference.py", "mnist_paper_check.py",
+                     "mnist_paper_paths.py", "mnist_learning_check.py"):
+        (repo / "examples" / filename).write_text("current")
+    root = tmp_path / "runs"
+    training = root / "learning"
+    seeds = [201, 202]
+    manifest = dict(train_ids=list(range(1000)), validation_ids=list(range(1000, 1800)))
+    data = SimpleNamespace(manifest=manifest, readout_indices=np.arange(100),
+                           train_y=np.arange(1000) % 10, validation_y=np.arange(800) % 10)
+    monkeypatch.setattr(pilot, "dataset", lambda study: (np.zeros((1000, 8)), np.zeros((800, 8)), data))
+    for group in ([seeds] if shared else [[seed] for seed in seeds]):
+        folder = training if shared else training / f"seed_{group[0]}"
+        name = "examples/mnist_learning_check.py"
+        snapshot = folder / "source_snapshot" / name
+        snapshot.parent.mkdir(parents=True)
+        snapshot.write_text("training snapshot")
+        study = dict(complete=True, dataset=manifest, signature=dict(seeds=group, config={},
+            source_sha256={name: pilot.sha256(snapshot)}),
+            results=[dict(seed=s, condition=c) for s in group for c in ("emission_normalized", *pilot.CONDITIONS)])
+        pilot.atomic_json(folder / "summary.json", study)
+    output = root / "pilot"
+    pilot.make_plan(training, output, seeds)
+    moved = root.rename(tmp_path / "new-location") / "pilot"
+    plan = pilot.checked_plan(moved)
+    assert "preflight" not in plan
+    for seed in seeds:
+        path = Path(plan["studies"][str(seed)]["path"])
+        assert not path.is_absolute()
+        study = json.loads((moved / path).read_text())
+        rows = pilot.study_rows(study, seed)
+        assert set(rows) == set(pilot.CONDITIONS)
+        assert all(row["seed"] == seed for row in rows.values())
+    with pytest.raises(ValueError, match="including seed"):
+        pilot.study_rows(study, 999)
+    study["results"].append(study["results"][-1])
+    with pytest.raises(ValueError, match="duplicate"):
+        pilot.study_rows(study, seeds[-1])

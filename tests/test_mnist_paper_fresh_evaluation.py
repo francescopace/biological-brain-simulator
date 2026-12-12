@@ -1,4 +1,5 @@
 import json
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
@@ -17,6 +18,77 @@ def test_historic_ids_match_actual_loader_including_test_rng(monkeypatch):
     train, _, _, _ = mn.load_reduced_mnist(train_per_class=10, test_per_class=5, seed=73)
     expected = sorted(np.rint(train[:, 0] * 255).astype(int).tolist())
     assert fresh.legacy_training_ids(labels, seed=73, per_class=10) == expected
+
+
+def test_v2_pilot_to_tuning_and_fresh_plan_with_portable_checkpoints(tmp_path, monkeypatch):
+    root = tmp_path / "studies"
+    pilot, tuned = root / "pilot", root / "tuning"
+    seed = pilot / "seed_201"
+    seed.mkdir(parents=True)
+    labels, valid = np.arange(100) % 10, np.arange(800) % 10
+    rng = np.random.default_rng(42)
+    data = dict(train_ids=list(range(1000)), validation_ids=list(range(1000, 1800)),
+                readout_ids=list(range(100)))
+    fresh.atomic_json(pilot / "plan.json", dict(dataset=data, seeds=[201], source_sha256={},
+        reference_config={"dynamics_version": 2}, readout_indices=data["readout_ids"],
+        train_y=labels.tolist(), validation_y=valid.tolist()))
+    status = dict(complete=True, source_unchanged=True, plan_sha256=fresh.sha256(pilot / "plan.json"))
+    fresh.atomic_json(pilot / "summary.json", status)
+    rows = {}
+    for condition, prefix in zip(fresh.CONDITIONS, ("", "results/pilot/", "/old/results/pilot/")):
+        relative = f"seed_201/checkpoints/{condition}"
+        checkpoint = pilot / relative
+        checkpoint.mkdir(parents=True)
+        (checkpoint / "state").write_text(condition)
+        cache = seed / f"{condition}-responses.npz"
+        spikes, volts = rng.poisson(2, (100, 4)), rng.normal(size=(100, 4))
+        vs, vv = rng.poisson(2, (800, 4)), rng.normal(size=(800, 4))
+        state = tuning.fit_state(tuning.feature_matrix(spikes, volts), labels, tuning.BASELINE)
+        predictions = tuning.predict_state(state, tuning.feature_matrix(vs, vv))
+        np.savez(cache, readout_y=labels, readout_ids=data["readout_ids"],
+                 validation_y=valid, validation_ids=data["validation_ids"],
+                 readout_spikes=spikes, readout_voltages=volts, validation_spikes=vs, validation_voltages=vv,
+                 identity=json.dumps(dict(plan_sha256=status["plan_sha256"], state_sha256=condition)))
+        rows[condition] = dict(checkpoint_path=prefix + relative, checkpoint_sha256=fresh.directory_digest(checkpoint),
+            state_sha256=condition, cache_sha256=fresh.sha256(cache),
+            decoders=dict(ridge_spikes_centered_voltage=dict(predictions=predictions.tolist()),
+                          class_average=dict(assignments=[], predictions=[])))
+    fresh.atomic_json(seed / "summary.json", dict(status, reference=rows, training=dict(images=1000)))
+    monkeypatch.setattr(tuning, "candidate_grid", lambda: [
+        tuning.BASELINE, dict(tuning.BASELINE, voltage_weight=0.), dict(tuning.BASELINE, spike_weight=0.)])
+    tuning.make_plan(pilot, tuned)
+    tuning.select(tuned)
+    root = root.rename(tmp_path / "selected")
+    tuning.evaluate(root / "tuning")
+    root = root.rename(tmp_path / "evaluated")
+    ids = np.arange(60100)
+    raw = SimpleNamespace(data=np.c_[ids // 256, ids % 256], target=ids % 10)
+    monkeypatch.setattr(fresh, "fetch_openml", lambda *a, **k: raw)
+    monkeypatch.setattr(fresh, "verify_legacy", lambda: pytest.fail("V2 requires no local v1 logs"))
+    fresh.make_plan(root / "tuning", root / "fresh")
+    for path in [*root.glob("tuning/*.json"), root / "fresh" / "plan.json"]:
+        assert str(tmp_path) not in path.read_text()
+    root = root.rename(tmp_path / "moved")
+    seed = root / "pilot" / "seed_201"
+    plan = fresh.checked_plan(root / "fresh")
+    assert len(plan["lineage_excluded_ids"]) == 1800
+    assert len(plan["historic_training_ids"]) == 50000
+    assert [r["checkpoint"] for r in plan["rows"]] == [str(seed / "checkpoints" / c) for c in fresh.CONDITIONS]
+    for row in plan["rows"]:
+        assert Path(row["source_cache"]).is_file()
+        assert fresh.load_decoders(row, plan)["joint_cv"]["classes"].tolist() == list(range(10))
+    Path(plan["rows"][0]["decoder_path"]).write_bytes(b"changed")
+    with pytest.raises(AssertionError):
+        fresh.checked_plan(root / "fresh")
+
+
+def test_historical_lineage_still_needs_reserved_rows():
+    data = dict(train_ids=list(range(1000)), validation_ids=list(range(1000, 1800)), readout_ids=list(range(100)))
+    plan = dict(dataset=data, reference_config={})
+    with pytest.raises(ValueError, match="2000 reserved"):
+        fresh.pilot_lineage(plan)
+    data["excluded_ids"] = list(range(1800, 3800))
+    assert fresh.pilot_lineage(plan) == list(range(3800))
 
 
 def test_fresh_ids_are_balanced_disjoint_reproducible_and_not_test_rows():

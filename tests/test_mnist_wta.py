@@ -61,11 +61,14 @@ def tiny_brain(monkeypatch):
     return mn.build_brain(seed=101)
 
 
-def test_explicit_default_preserves_state_topology_and_rng(tiny_brain):
-    assert simulation_digest(tiny_brain) == simulation_digest(mn.build_brain(seed=101, exc_to_inh_weight=8.))
+def test_default_recruits_partner_and_preserves_explicit_state_topology_and_rng(tiny_brain):
+    assert LearningConfig().exc_to_inh_weight == mn.EXC_TO_INH_WEIGHT == 64.
+    assert simulation_digest(tiny_brain) == simulation_digest(mn.build_brain(seed=101, exc_to_inh_weight=64.))
+    assert paired_impulse(mn.EXC_TO_INH_WEIGHT, resource=.5)["partner_spike_steps"] == [3]
 
 
 def test_stronger_builder_changes_only_matched_weights_and_bounds(tiny_brain):
+    tiny_brain = mn.build_brain(seed=101, exc_to_inh_weight=8.)
     before = simulation_digest(tiny_brain)
     variant = coupling_variant(tiny_brain, 64.)
     built = mn.build_brain(seed=101, exc_to_inh_weight=64.)

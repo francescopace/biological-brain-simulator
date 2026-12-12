@@ -22,7 +22,7 @@ import numpy as np
 import torch
 
 import examples.mnist_benchmark as mn
-from examples.mnist_diagnosis import ProtocolConfig, load_dataset, patched_benchmark_globals
+from examples.mnist_diagnosis import ProtocolConfig, load_reference_dataset, patched_benchmark_globals
 from examples.mnist_state_diagnosis import checkpoint_digest, network_digest
 from src.persistence import load_brain
 from src.synaptic_events import SynapseEventIndex
@@ -129,7 +129,7 @@ def main():
         parser.error("Sample and step counts must be nonnegative")
     args.output.mkdir(parents=True)
     reference = json.loads(args.reference.read_text())
-    config = ProtocolConfig(**reference["config"])
+    config = ProtocolConfig.from_reference(reference["config"])
     source_hash = checkpoint_digest(args.checkpoint)
     brain = load_brain(args.checkpoint)
     state_hash = simulation_digest(brain)
@@ -152,7 +152,7 @@ def main():
 
     save()
     with patched_benchmark_globals(config):
-        X, y, Xt, yt = load_dataset(config)
+        X, y, Xt, yt = load_reference_dataset(config)
         if args.thread_sweep_only:
             original_threads = torch.get_num_threads()
             counts = sorted({1, 2, original_threads})
@@ -190,7 +190,7 @@ def main():
         outputs = []
         for fast in (False, True):
             print(f"START inference fast={fast} indexed_check={args.event_index_check}: "
-                  f"readout={len(Xr)} test={len(Xt)}", flush=True)
+                  f"readout={len(Xr)} {config.evaluation_split}={len(Xt)}", flush=True)
             with patch.object(SynapseEventIndex, "enabled", fast if args.event_index_check else True):
                 result, readout, scores = inference_trial(
                     brain, Xr, yr, Xt, yt, True if args.event_index_check else fast,

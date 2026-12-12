@@ -20,7 +20,7 @@ import numpy as np
 import torch
 
 import examples.mnist_benchmark as mn
-from examples.mnist_diagnosis import ProtocolConfig, load_dataset, patched_benchmark_globals
+from examples.mnist_diagnosis import ProtocolConfig, load_reference_dataset, patched_benchmark_globals
 from src.persistence import load_brain
 
 
@@ -259,24 +259,24 @@ def main():
     if args.rest_steps < 0:
         parser.error("rest-steps must be nonnegative")
     reference = json.loads(args.reference.read_text())
-    config = ProtocolConfig(**reference["config"])
+    config = ProtocolConfig.from_reference(reference["config"])
     brain = load_brain(args.checkpoint)
     source_hash = checkpoint_digest(args.checkpoint)
     payload = {
         "checkpoint": str(args.checkpoint.resolve()), "checkpoint_sha256": source_hash,
         "config": reference["config"], "reference_accuracy": reference["accuracy"],
         "training": False, "rest_steps": args.rest_steps,
-        "interpretation": "Diagnostic reuse of test data; not held-out model selection.",
+        "interpretation": f"Diagnostic replay on the saved {config.evaluation_split} split.",
         "original_state": state_summary(brain), "results": [],
     }
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with patched_benchmark_globals(config):
-        X, y, Xt, yt = load_dataset(config)
+        X, y, Xt, yt = load_reference_dataset(config)
         Xr, yr = mn.build_readout_subset(
             X, y, readout_per_class=config.readout_per_class, seed=config.seed,
         )
         payload["test_labels"] = yt.tolist()
-        print(f"Readout={len(Xr)} test={len(Xt)}; no training", flush=True)
+        print(f"Readout={len(Xr)} {config.evaluation_split}={len(Xt)}; no training", flush=True)
         if args.compare_initial:
             projection = brain.get_projection("input", "cortex")
             posts = projection.syn_post[:projection.n_synapses].to(torch.int64)

@@ -54,8 +54,8 @@ def main():
     study, target_study = (json.loads(p.read_text()) for p in (report_path, target_path))
     assert study["complete"] and target_study["complete"]
     rows = {r["condition"]: r for r in study["results"] if r["seed"] == args.seed}
-    assert set(rows) == {"initial", "normalization_only", "stdp_normalized"}
-    config = LearningConfig(**study["signature"]["config"])
+    assert {"initial", "normalization_only", "stdp_normalized"} <= set(rows)
+    config = LearningConfig.from_study(study["signature"]["config"])
     repo = Path(__file__).resolve().parent.parent
     names = set(study["signature"]["source_sha256"]) | {
         "examples/mnist_readout_transfer_check.py", "examples/mnist_readout_features.py"}

@@ -7,6 +7,22 @@ from sklearn.pipeline import make_pipeline
 from sklearn.preprocessing import StandardScaler
 
 from examples import mnist_paper_readout_tuning as tuning
+from examples.mnist_paper_paths import decoder_plan_paths, tuning_output
+
+
+def test_legacy_decoder_paths_relocate_without_rewriting_manifest(tmp_path):
+    root = tmp_path / "moved"
+    old = "/old/machine/results/"
+    plan = dict(source_root=old + "pilot", input_files={old + "pilot/responses.npz": "hash"},
+                checkpoints={old + "pilot/state": "state"}, rows=[dict(cache=old + "pilot/responses.npz")])
+    resolved = decoder_plan_paths(plan, root / "tuning", for_storage=False)
+    assert resolved["source_root"] == str(root / "pilot")
+    assert resolved["checkpoints"] == {str(root / "pilot/state"): "state"}
+    assert resolved["input_files"] == {resolved["rows"][0]["cache"]: "hash"}
+    assert plan["rows"][0]["cache"].startswith(old)
+    for path in ("selection/cv.npz", "evaluation/decoder.npz"):
+        assert tuning_output("results/old-tuning/" + path, root) == root / path
+        assert tuning_output(old + "old-tuning/" + path, root) == root / path
 
 
 def test_candidate_grid_is_fixed_and_contains_baseline_and_endpoints():
@@ -190,6 +206,6 @@ def test_select_evaluate_pipeline_exports_replayable_decoders(tmp_path, monkeypa
     assert (tmp_path / 'selection.json').read_bytes() == frozen_selection
     for row in result['results']:
         assert set(row['methods']) == {'fixed_baseline', *tuning.METHODS}
-        assert tuning.sha256(row['decoder_path']) == row['decoder_sha256']
+        assert tuning.sha256(tmp_path / row['decoder_path']) == row['decoder_sha256']
     with pytest.raises(FileExistsError):
         tuning.evaluate(tmp_path)

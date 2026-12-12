@@ -4,6 +4,103 @@ These diagnostic benchmarks test whether biologically motivated local learning r
 
 The measurements below come from successive protocols. Keep their evaluation rules attached to each result: the batch in `results/20260911-190006` predates the independent-image evaluation patch described here.
 
+## December MNIST protocol
+
+As of 2026-12-12, `examples.mnist_benchmark` uses arrival-timed feedforward pair STDP, E→I weight 64, and a labelled ridge readout. The simulator's general plasticity rules are unchanged. The earlier studies below retain their original settings and scores.
+
+**Data isolation.** Diagnosis sweeps and the paired learning study sample only from the first 60,000 MNIST rows. Both fit intensity equalization on their selected training images. The old diagnostic subset contained 200 of the 500 images in the original seed-42 test cohort. The full benchmark now skips those first 50 shuffled canonical test images per digit and uses the next 50. The training sample and its order stay unchanged. This excludes the known earlier subset without claiming that every historical use has been audited. Explicit archived replays preserve the old split and decoder.
+
+**Circuit and timing.** On the first 20 seed-42 presentations under the old emission rule (200 ms stimulus, 50 ms rest), E→I weight 8 yielded 4,711 excitatory spikes and zero inhibitory spikes. At 64 the counts were 433 and 432. The new default enables competition. Its effect on accuracy still needs a controlled comparison. In the 64 condition, 58.3% of candidate potentiation events used a latest emission that was still in transit. `pair_arrival` tracks emissions by source and delay, pairs both potentiation and depression at delivery, and retains the original rule's time window, simultaneous-event behavior, update order and clipping. The arrival history advances through rest with learning off. The paired study saves it alongside the training cursor and checks topology and timing on resume. The low-level `present_sample` helper still supports emission timing for older single-image callers.
+
+**Frozen-network replay.** September WTA64 replication, seeds 201–203, shared 1,000 training rows, 100 labels and 800 reused validation rows. The original template predictions were reproduced for all nine networks. Centering subtracts each image's mean excitatory voltage before fitting class templates and before scoring queries. The ridge search tests seven feature-weight pairs and seven penalties in stratified five-fold CV repeated three times. It fits each scaler inside the corresponding training fold and refits the selected model on the available labels. The grid includes spike-only and voltage-only candidates.
+
+| Classifier | Initial | Normalization only | Emission STDP + normalization |
+|---|---:|---:|---:|
+| Original 70/30 template | 52.71% | 51.58% | 51.42% |
+| Centered 70/30 template | 58.71% | 60.17% | 59.25% |
+| Ridge with train-only selection | 69.42% | 70.71% | 69.88% |
+
+The 18.46-point gain on the STDP networks came entirely from the readout. Mean accuracy on those same rows using class templates of equalized pixels was 73.13%. These exploratory results do not estimate canonical test accuracy.
+
+### Paired arrival and emission check
+
+Two new splits used disjoint canonical training row IDs. Each split contained 100 images for one epoch of unsupervised training, 50 balanced labels drawn from them, and 100 additional validation images. Network seeds 301–303 shared the same rows within a split. The four conditions used matched initialization. The three trained conditions shared the shuffled presentations, noise schedule, adaptive thresholds, normalization and E→I weight 64. Each presentation used 100 ms of stimulation and 25 ms of rest. Frozen inference used 50 ms. Every trained network recruited inhibitory neurons.
+
+| Condition | A, spike ridge | B, spike ridge | A, selected ridge | B, selected ridge |
+|---|---:|---:|---:|---:|
+| Initial | 38.00% | 37.33% | 66.33% | 59.33% |
+| Normalization only | 34.67% | 34.33% | 67.33% | 60.00% |
+| Emission STDP + normalization | 34.67% | 33.33% | 68.00% | 59.67% |
+| Arrival STDP + normalization | 36.33% | 32.33% | 68.00% | 59.00% |
+
+The primary decoder was a standardized spike-only ridge with alpha 1. Arrival STDP minus normalization alone was **+1.67 pp** on A (95% interval −1.00 to +4.33) and **−2.00 pp** on B (−5.33 to +1.33). Arrival minus emission was +1.67 pp on A and −1.00 pp on B. Intervals use 5,000 digit-stratified paired image resamples, keeping all seeds together for each image. They are conditional on these seeds and datasets. Neither split establishes a positive STDP effect. Pixel templates scored 71% and 59% respectively. The selected ridge results are secondary. No canonical test images were classified.
+
+The December runs used Python 3.14.7, NumPy 2.4.4, scikit-learn 1.8.0 and PyTorch 2.12.0. Follow the [setup instructions](README.md#quickstart) and use new output directories. To resume an interrupted split, repeat its command with `--resume` and the same environment.
+
+```bash
+export BRAIN_DEVICE=cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+run_mnist_timing_check() {
+  python -m examples.mnist_learning_check --compare-pair-timing --tune-readout \
+    --train-per-class 10 --readout-per-class 5 --validation-per-class 10 \
+    --train-steps 100 --inference-steps 50 --rest-steps 25 \
+    --learning-rule pair_arrival --exc-to-inh-weight 64 --seeds 301 302 303 "$@"
+}
+run_mnist_timing_check --output results/split-a --split-seed 20261212
+python - <<'PY'
+import json
+from pathlib import Path
+data = json.loads(Path("results/split-a/summary.json").read_text())["dataset"]
+Path("results/split-a/exclusions.json").write_text(json.dumps(sorted(data["train_ids"] + data["validation_ids"])))
+PY
+run_mnist_timing_check --output results/split-b --split-seed 20261213 \
+  --exclude-rows results/split-a/exclusions.json
+```
+
+### Reading a paired study
+
+Each split writes a separate `summary.json`. Check `complete` and `source_unchanged` before comparing results. Accuracy fields are fractions, while fields ending in `_pp` use percentage points.
+
+| Field or file | What to check |
+|---|---|
+| `signature` and `dataset` | Seeds, settings, dependency versions, source hashes and row IDs. The readout IDs must be a subset of the training IDs. |
+| `results[].training_cortical_spikes` | Excitatory and inhibitory counts include rest. Zero inhibitory spikes in a trained condition indicate that competition was inactive. |
+| `results[].decoders.ridge_cv.selected` | Spike weight, voltage weight and ridge penalty chosen using training labels. Requires `--tune-readout`. |
+| `timing_comparison.paired_effects` | Per-seed differences, mean gains and conditional 95% intervals for the three timing contrasts. Requires `--compare-pair-timing`. |
+| `seed_<n>/<condition>/responses.npz` | Frozen readout and validation responses with labels and excitatory neuron IDs. |
+| `seed_<n>/<condition>/checkpoints/` | Network state and training progress, including arrival history for the arrival-timed arm. |
+
+In this comparison, `stdp_normalized` uses arrival timing and `emission_normalized` uses the older emission rule. The `normalization_only` control keeps threshold adaptation and normalization. The `initial` control has seen no training images.
+
+### CPU kernels and frozen inference
+
+The optional C11 Heun loop is enabled with `BRAIN_NATIVE_HEUN=1` after building it. Eligible inputs are aligned, contiguous CPU float32 arrays without gradients. Other inputs retain the NumPy or PyTorch implementation. The compiler disables fast math and floating-point contraction. Run the parity tests and a local timing check before using a new build.
+
+```bash
+python -m examples.build_heun
+python -m pytest -q tests/test_heun_native.py
+python -m examples.heun_kernel_check --native --seed 301 --training-samples 20 \
+  --study results/split-a --output results/heun
+```
+
+On this host with one CPU thread, median elapsed time in NumPy/C/C/NumPy order fell from 3.08 to 1.84 seconds for 20 training images (1.67×) and from 7.19 to 4.99 seconds for 150 frozen responses (1.44×). The training state and RNG digest, response bytes and decoder predictions matched. The inference timing includes response caching. Repeating all four conditions for seed 301 of split A with the native kernel reproduced the standard run's final state digests, saved arrival history, response bytes and predictions. The small sample and host load limit extrapolation.
+
+The separate conductance-LIF implementation now skips rest after an accepted independent image. Failed attempts retain their rest before retrying. Training is unchanged. An isolated 20-image v2 comparison reduced median CPU time from 9.95 to 7.33 seconds with identical spike counts, voltages and attempts. A classification smoke test used seed 201, four 50-image checkpoints and 20 previously examined probes. With fixed spike and centered-voltage ridge, STDP changed the correct count from 7 to 9 at a training step of 0.0625 ms and from 12 to 10 at 0.03125 ms. All probes used the same 0.03125 ms inference grid. Those counts cannot establish a ranking or numerical convergence.
+
+### Rebuilding the LIF pilot
+
+New v2 plans accept one multi-seed learning study or individual seed directories. Keep the study, pilot and subsequent evaluation directories together when moving them. New plans use relative paths and verify content hashes. Re-execution still requires the source versions recorded in the plan. These longer commands regenerate inputs without the original September logs.
+
+```bash
+python -m examples.mnist_learning_check --output results/learning --seeds 201 202 203 \
+  --train-per-class 100 --readout-per-class 10 --validation-per-class 80 --exc-to-inh-weight 64
+python -m examples.mnist_paper_check plan --source-root results/learning --output results/pilot
+for seed in 201 202 203
+do
+  python -m examples.mnist_paper_check run --seed "$seed" --output results/pilot
+done
+python -m examples.mnist_paper_check summarize --output results/pilot
+```
+
 ## Independent-image evaluation and controlled sleep
 
 MNIST readout fitting and evaluation now reset membrane voltage, recovery state, delayed currents, spike history, activity and short-term synaptic resources before every simulated image presentation. The copies retain trained weights and theta values; topology, learning, theta adaptation, memory, encoder noise and oscillations are disabled during inference. Identical test repeats can reuse the first response under these conditions. Training still uses its existing presentation and rest schedule. Few-shot evaluation now uses the same frozen-copy helpers.
@@ -207,7 +304,7 @@ An initial-network screen found that the intended competition circuit was inacti
 
 The pulse uses the real one-step delay and short-term synapse dynamics. Weight 64 also triggered the partner with half its initial synaptic resource, at step 3. Pulse timings matched with Heun step caps of 0.1ms and 0.05ms. A separate two-pair regression test verifies that recruited lateral inhibition suppresses a competing spike. These checks establish functional recruitment and competition, not a classification benefit. Results are in `results/20260912-wta-calibration.json`.
 
-The builder accepts `exc_to_inh_weight`, and the learning-check CLI exposes `--exc-to-inh-weight`. Values above 10 explicitly raise the matched edges' upper bounds; otherwise the generic glutamate bound would silently clip the requested pulse. Feedforward weights, lateral inhibitory weights, topology, RNG state and other bounds remain unchanged. The default is still 8, and its initial-state/RNG hash matches the preceding study. Coupling 64 was chosen for prompt pulse recruitment before evaluating accuracy. The completed seed-101 run retained the previous 1,000 training images, 100 labelled readout images and 200 validation images:
+The builder accepts `exc_to_inh_weight`, and the learning-check CLI exposes `--exc-to-inh-weight`. Values above 10 explicitly raise the matched edges' upper bounds to avoid clipping. Feedforward weights, lateral inhibitory weights, topology, RNG state and other bounds remain unchanged. The September default was 8, and its initial-state/RNG hash matched the preceding study. Coupling 64 was chosen for prompt pulse recruitment before evaluating accuracy. The completed seed-101 run retained the previous 1,000 training images, 100 labelled readout images and 200 validation images.
 
 | Condition, coupling 64 | Templates | Ridge on spikes | Ridge on spikes + voltage |
 |---|---:|---:|---:|
@@ -215,7 +312,7 @@ The builder accepts `exc_to_inh_weight`, and the learning-check CLI exposes `--e
 | Normalization only | 56.0% | 44.5% | 64.0% |
 | STDP + normalization | 56.5% | 49.0% | 65.0% |
 
-STDP gained 0.5, 4.5 and 1 percentage points over its matched normalization control. Compared with initialization, the changes were -1, +2.5 and +0.5 points. The active circuit therefore gives a positive but small one-seed STDP/control comparison, not a general accuracy gain: its template accuracy remains below the weak-coupling alternatives. The default has not changed. Source hashes matched at completion, and the saved checkpoints/responses are in `results/20260912-learning-1000-wta64`.
+STDP gained 0.5, 4.5 and 1 percentage points over its matched normalization control. Compared with initialization, the changes were -1, +2.5 and +0.5 points. The active circuit therefore gives a positive but small one-seed STDP/control comparison, not a general accuracy gain: its template accuracy remains below the weak-coupling alternatives. The September benchmark still used weight 8 by default. Source hashes matched at completion, and the saved checkpoints/responses are in `results/20260912-learning-1000-wta64`.
 
 The completed replication on seeds 102 and 103 used identical source hashes, image rows, preprocessing and readout budget. Means over all three seeds were:
 
@@ -245,7 +342,7 @@ Extending the audit to 100 images gave LTP 574.245 and LTD 588.131, a signed pre
 
 ### Post-triggered trace experiment
 
-The learning check now accepts `--learning-rule post_trace`. Its default remains `pair`. The experimental rule keeps a decaying presynaptic arrival trace for each input-to-cortex synapse and updates weights only when the postsynaptic neuron fires. This takes the arrival-trace and post-triggered update ideas from [Diehl and Cook's learning rules](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full). It is an additive variant with the benchmark's existing normalization, not a reproduction of their weight-dependent rules, conductance-based neurons or Poisson inputs.
+The September study compared `--learning-rule post_trace` with `pair`, the emission-timed default at the time. The current default is `pair_arrival`. The experimental rule keeps a decaying presynaptic arrival trace for each input-to-cortex synapse and updates weights only when the postsynaptic neuron fires. This takes the arrival-trace and post-triggered update ideas from [Diehl and Cook's learning rules](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full). It is an additive variant with the benchmark's existing normalization, not a reproduction of their weight-dependent rules, conductance-based neurons or Poisson inputs.
 
 Each simulation step applies `x *= exp(-dt / trace_tau)` and adds one for each spike arriving after the synapse's actual delay. A postsynaptic spike then applies `dw = A_plus * learning_rate * (x - trace_target)`, clipped to the existing weight bounds. `A_minus` is unused. The initial settings are `trace_tau=20ms`, `trace_target=0.2` and the unchanged STDP scale 0.2. No labels or rewards enter this update.
 
@@ -266,7 +363,7 @@ The completed scale-0.2 candidate scored 53.5% with templates, 41.0% with spike 
 
 The new rule's weight distance from its normalization control was 1.640% of the control's L1 weight sum, versus 0.167% for pair STDP. Thus the same nominal amplitude produced roughly ten times the final displacement; this does not isolate the cause of the accuracy loss. A completed follow-up used `--stdp-scale .02` with the same trace rule and all other settings unchanged, writing to `results/20260912-learning-1000-post-trace-scale002`.
 
-At scale 0.02, the trace rule scored 54.5% / 46.0% / 64.0%, still 2 / 3 / 1 points below pair STDP at scale 0.2. Weight distance fell to 0.162%, close to the pair rule's 0.167%. Reduced amplitude therefore helps this trace candidate but does not recover the pair rule's scores. Relative to normalization alone, it loses 1.5 template points, gains 1.5 spike-ridge points and ties spike-plus-voltage ridge. Neither trace configuration supports a default change on this seed; pair STDP at scale 0.2 remains the default.
+At scale 0.02, the trace rule scored 54.5% / 46.0% / 64.0%, still 2 / 3 / 1 points below pair STDP at scale 0.2. Weight distance fell to 0.162%, close to the pair rule's 0.167%. Reduced amplitude therefore helps this trace candidate but does not recover the pair rule's scores. Relative to normalization alone, it loses 1.5 template points, gains 1.5 spike-ridge points and ties spike-plus-voltage ridge. These runs retained the emission-timed pair rule at scale 0.2 as their baseline.
 
 The two trace runs used identical source hashes, image rows and preprocessing. Their control response arrays and predictions matched byte for byte. Control model/RNG state also matched after restoring only the unused `A_plus` and `A_minus` arrays on private copies. Source and snapshot hashes matched at completion, and checkpoints passed integrity checks without modification. The follow-up comparison is in `results/20260912-post-trace-scale002-comparison.json`. Both studies reuse the same 200 validation images and do not evaluate the canonical test set.
 
@@ -327,7 +424,7 @@ The completed check reproduced all original response bytes before evaluating the
 
 Mean accuracy rose from 61.54% to 63.04%, a gain of 1.50 points. Paired wins/losses were 23/9, 14/13 and 28/7. The same 800 additional images were used for each model, not 2,400 independent images. A 5,000-replicate bootstrap resampled images within each digit class after averaging the three model-specific correctness differences per image. Its 95% interval was +0.71 to +2.33 points, conditional on these three fixed models; it does not estimate variation across a population of network seeds. Results are in `results/20260912-readout-centering-fresh`, with integrity and uncertainty checks in `results/20260912-readout-centering-fresh-verification.json`.
 
-The learning check now reports `ridge_spikes_centered_voltage` alongside its original three decoders. The shared transform in `examples/mnist_readout_features.py` is read-only and uses the same float64 arithmetic as the verified candidate. No SNN training rule, coupling, template classifier or existing decoder was replaced. An integration check preserved every original prediction and accuracy across all nine cached source conditions and reproduced both raw and centered predictions on all additional images. It required no further SNN simulation; results are in `results/20260912-readout-integration-verification.json`.
+In September the learning check added `ridge_spikes_centered_voltage` alongside its original three decoders. The shared transform in `examples/mnist_readout_features.py` is read-only and uses the same float64 arithmetic as the verified candidate. No SNN training rule, coupling, template classifier or existing decoder was replaced. An integration check preserved every original prediction and accuracy across all nine cached source conditions and reproduced both raw and centered predictions on all additional images. It required no further SNN simulation; results are in `results/20260912-readout-integration-verification.json`.
 
 ### Fresh-split STDP replication
 
@@ -420,7 +517,7 @@ Before scoring, 31 new unit tests checked passive dynamics, convergence against 
 
 The existing Izhikevich response caches are scored with those same classifiers and rows. This matches data and readout budgets, not preprocessing, input randomness, synaptic dynamics or simulated presentation time: the old protocol uses L1 equalization, sparse current-based input, 100/25 ms training/rest and 50 ms inference. Any difference between architectures therefore does not identify one causal mechanism. The 800 validation rows have already been used for diagnostics, and no canonical test evaluation or long training run is part of this pilot.
 
-The immutable plan and source snapshots are in `results/20260912-paper-triplet-pilot/plan.json`; the normalized preflight is `results/20260912-paper-triplet-normalized-preflight.json`. Workers publish separate checkpoints every 250 training images and preserve their source studies and caches. Use `python -m examples.mnist_paper_check plan --output NEW_DIR`, then `run --output NEW_DIR --seed SEED` for each planned seed, then `summarize --output NEW_DIR`. Prefix commands with `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BRAIN_DEVICE=cpu` for the measured single-threaded CPU setup. The default source studies and recorded preflight must be present locally. Checkpoints support model-state continuation; this pilot CLI does not yet resume an interrupted training loop.
+The immutable plan and source snapshots are in `results/20260912-paper-triplet-pilot/plan.json`; the normalized preflight is `results/20260912-paper-triplet-normalized-preflight.json`. Workers publish separate checkpoints every 250 training images and preserve their source studies and caches. Use `python -m examples.mnist_paper_check plan --output NEW_DIR`, then `run --output NEW_DIR --seed SEED` for each planned seed, then `summarize --output NEW_DIR`. Prefix commands with `OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BRAIN_DEVICE=cpu` for the measured single-threaded CPU setup. The archived v1 plan requires the source studies and recorded preflight locally. The [v2 pilot instructions](#rebuilding-the-lif-pilot) use a new study without that preflight. The pilot saves model checkpoints but its CLI cannot resume an interrupted training loop.
 
 All three seeds completed. The primary result is **51.88% class-average accuracy with triplet STDP versus 30.63% without STDP**, a mean gain of **21.25 percentage points**. Each seed improved: +18.875, +22.250 and +22.625 points. These are validation results after 1,000 training images, not canonical MNIST test accuracy.
 
@@ -515,7 +612,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BRAIN_DEVICE=cpu .ven
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BRAIN_DEVICE=cpu .venv/bin/python -m examples.mnist_paper_fresh_evaluation summarize --output results/paper-fresh-repeat
 ```
 
-The commands require the source pilot, exported decoder artifacts, archived historical-run evidence and its Git revision locally. Repeating the fixed plan reproduces the same cohort; it does not create another independent fresh evaluation. Results and checkpoints remain local under the ignored `/results/` directory. Iris, production defaults and the reference's timestep/integrator are unchanged, so this experiment does not resolve the numerical-equivalence questions identified above.
+These v1 commands require the source pilot, exported decoder artifacts, archived historical logs and the original Git revision. A new v2 plan reconstructs the historical training exclusions from the dataset without the old logs. Repeating the fixed plan reproduces the same cohort; it does not create another independent fresh evaluation. Results and checkpoints remain local under the ignored `/results/` directory. Iris, production defaults and the reference's timestep/integrator are unchanged, so this experiment does not resolve the numerical-equivalence questions identified above.
 
 ### Frozen-inference timestep sensitivity
 
@@ -731,7 +828,7 @@ OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BRAIN_DEVICE=cpu .ven
 OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 BRAIN_DEVICE=cpu .venv/bin/python -m examples.mnist_paper_version_check summarize --output results/paper-version-repeat
 ```
 
-The default source is `results/20260913-paper-training-grid`, whose local image cache and checkpoint lineage must be available. The completed run is `results/20260913-paper-version-check`, including `plan.json`, `summary.json`, source snapshots and `verification.json`. These results do not demonstrate early-training convergence; they also do not show that v2 has worse classification accuracy, which was not measured. A next diagnostic should locate the first divergence on matched MNIST input and distinguish residual event-timing error from sensitivity of recurrent competition and theta. The study has no accuracy-based selection or declared numerical pass threshold; the half-step grid is finite, not ground truth. It does not trigger the 1,000-image pilot automatically.
+The default source is `results/20260913-paper-training-grid`, whose local image cache and checkpoint lineage must be available. The completed run is `results/20260913-paper-version-check`, including `plan.json`, `summary.json`, source snapshots and `verification.json`. The September study measured early-training sensitivity and left classification accuracy open. The later [20-image check](#cpu-kernels-and-frozen-inference) covers only one seed. A next diagnostic should locate the first divergence on matched MNIST input and distinguish residual event-timing error from sensitivity of recurrent competition and theta. The study has no accuracy-based selection or declared numerical pass threshold; the half-step grid is finite, not ground truth. It does not trigger the 1,000-image pilot automatically.
 
 ## Completed pre-correction full MNIST run
 
@@ -936,10 +1033,11 @@ python -m examples.grid_replication_summary --studies \
 
 ## MNIST
 
-Current corrected protocol (results pending):
+Full benchmark after the [December corrections](#december-mnist-protocol), pending final evaluation
 
 - `5,000` canonical training samples per class and `50` canonical test samples per class
 - `400` excitatory + `400` inhibitory cortex neurons
+- matched E→I weight `64`, arrival-timed pair STDP and ridge CV on `500` training labels per digit
 - lateral inhibition `10.0`, matching the declared `[-10, 0]` inhibitory weight bounds
 - homeostatic synaptic scaling frozen; adaptive theta retained
 - memory and oscillations disabled to isolate feedforward STDP + WTA
@@ -1109,7 +1207,7 @@ The following measurements would test claims that classification accuracy alone 
 
 ### Accuracy improvements
 
-- **MNIST accuracy push** — the immediate priority (see roadmap above)
+- **MNIST learning** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
 
 ### Qualitative advantages over conventional ML
 

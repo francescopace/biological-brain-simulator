@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 import examples.mnist_benchmark as mn
-from examples.mnist_diagnosis import ProtocolConfig, load_dataset, patched_benchmark_globals
+from examples.mnist_diagnosis import ProtocolConfig, load_reference_dataset, patched_benchmark_globals
 from examples.mnist_state_diagnosis import checkpoint_digest
 from src.persistence import load_brain
 from src.synaptic_events import SynapseEventIndex
@@ -90,11 +90,11 @@ def main():
     if mn.DEVICE.type != "cpu":
         parser.error("This comparison requires BRAIN_DEVICE=cpu")
     source_hash = checkpoint_digest(args.checkpoint)
-    config = ProtocolConfig(**json.loads(args.reference.read_text())["config"])
+    config = ProtocolConfig.from_reference(json.loads(args.reference.read_text())["config"])
     brain = copy.deepcopy(load_brain(args.checkpoint))
     frames = {name: [] for name in brain.regions}
     with patched_benchmark_globals(config):
-        X, _, _, _ = load_dataset(config)
+        X, _, _, _ = load_reference_dataset(config)
         for x in X[:args.samples]:
             for _ in range(args.steps):
                 brain.stimulate("input", x)

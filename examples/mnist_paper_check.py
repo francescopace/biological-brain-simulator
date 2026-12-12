@@ -1,6 +1,8 @@
 """Bounded, paired CPU pilot of the isolated Diehl--Cook triplet reference.
 
-Use plan, then run each seed, then summarize. Existing Izhikevich caches are
+Use plan --source-root <mnist_learning_check output>, run each seed, and
+summarize. A single multi-seed study or separate seed_<n> study directories
+are accepted. The optional preflight is independent. Izhikevich caches are
 scored with the same classifiers and image IDs; their dynamics, preprocessing
 and presentation durations still differ. This is not an 87% paper replication.
 """
@@ -20,6 +22,7 @@ import sklearn
 from sklearn.datasets import fetch_openml
 
 from examples.mnist_learning_check import LearningConfig, prepare_dataset, ridge_predictions
+from examples.mnist_paper_paths import artifact_path, pilot_checkpoint, relative_path
 from examples.mnist_paper_reference import (
     ReferenceConfig, ReferenceNetwork, class_average_predictions, frozen_responses, poisson_tape,
 )
@@ -59,7 +62,7 @@ def dataset(study):
     raw = fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                        data_home=str(REPO / ".sklearn_data"))
     labels = np.asarray(raw.target, dtype=np.int64)
-    original = prepare_dataset(raw.data, labels, LearningConfig(**study["signature"]["config"]),
+    original = prepare_dataset(raw.data, labels, LearningConfig.from_study(study["signature"]["config"]),
         excluded_ids=study["signature"].get("excluded_ids", []))
     assert original.manifest == study["dataset"]
     train = np.asarray(raw.data[original.manifest["train_ids"]], dtype=np.float64)
@@ -127,39 +130,61 @@ def weight_diagnostics(network, initial):
         "mean_theta_mv": float(network.theta.mean())}
 
 
+def study_path(source_root, seed):
+    """Support both the original per-seed runs and one multi-seed learning run."""
+    nested = source_root / f"seed_{seed}" / "summary.json"
+    if nested.is_file():
+        return nested
+    shared = source_root / "summary.json"
+    if not shared.is_file():
+        raise FileNotFoundError(f"Missing mnist_learning_check study for seed {seed} in {source_root}")
+    return shared
+
+
+def study_rows(study, seed):
+    if not study["complete"] or seed not in study["signature"]["seeds"]:
+        raise ValueError(f"Expected a complete learning study including seed {seed}")
+    # Optional learning controls (e.g. emission-timed STDP) have no LIF arm.
+    rows = [r for r in study["results"] if r["seed"] == seed and r["condition"] in CONDITIONS]
+    if sorted(r["condition"] for r in rows) != sorted(CONDITIONS):
+        raise ValueError(f"Missing or duplicate learning conditions for seed {seed}")
+    return {row["condition"]: row for row in rows}
+
+
 def make_plan(source_root, output, seeds):
     if output.exists():
         raise ValueError("Use a new output directory")
     if not seeds or len(set(seeds)) != len(seeds):
         raise ValueError("Expected distinct seeds")
-    paths = [source_root / f"seed_{s}" / "summary.json" for s in seeds]
+    paths = [study_path(source_root, s) for s in seeds]
     studies = [json.loads(p.read_text()) for p in paths]
     for seed, study in zip(seeds, studies):
-        assert study["complete"] and study["signature"]["seeds"] == [seed]
+        study_rows(study, seed)
         assert study["dataset"] == studies[0]["dataset"]
         assert study["signature"]["config"] == studies[0]["signature"]["config"]
+        assert study["signature"]["source_sha256"] == studies[0]["signature"]["source_sha256"]
     train, valid, data = dataset(studies[0])
     assert len(train) == 1000 and len(valid) == 800 and len(data.readout_indices) == 100
     assert not set(data.manifest["train_ids"]) & set(data.manifest["validation_ids"])
     names = set(studies[0]["signature"]["source_sha256"]) | {
-        "examples/mnist_paper_reference.py", "examples/mnist_paper_check.py", "examples/iris_benchmark.py"}
+        "examples/mnist_paper_reference.py", "examples/mnist_paper_check.py", "examples/mnist_paper_paths.py",
+        "examples/iris_benchmark.py"}
     hashes = {n: sha256(REPO / n) for n in sorted(names)}
     for path, study in zip(paths, studies):
         for name, digest in study["signature"]["source_sha256"].items():
-            assert hashes[name] == digest == sha256(path.parent / "source_snapshot" / name)
+            # The cached training run may predate the current decoder code.
+            # Verify its own snapshot and pin the current runner separately.
+            assert digest == sha256(path.parent / "source_snapshot" / name)
     plan = {"created_at": time.time(), "seeds": seeds, "conditions": list(CONDITIONS),
         "decoders": list(DECODERS), "reference_config": asdict(ReferenceConfig()),
         "dataset": data.manifest, "readout_indices": data.readout_indices.tolist(),
         "train_y": data.train_y.tolist(), "validation_y": data.validation_y.tolist(),
         "raw_train_sha256": array_digest(train, data.train_y),
         "raw_validation_sha256": array_digest(valid, data.validation_y),
-        "studies": {str(s): {"path": str(p.resolve()), "sha256": sha256(p)} for s, p in zip(seeds, paths)},
+        "studies": {str(s): {"path": relative_path(p, output), "sha256": sha256(p)} for s, p in zip(seeds, paths)},
         "source_sha256": hashes, "numpy": np.__version__, "sklearn": sklearn.__version__,
         "primary": "class_average: reference STDP minus reference matched no-STDP control",
         "interpretation": INTERPRETATION,
-        "preflight": {"path": "results/20260912-paper-triplet-normalized-preflight.json",
-            "sha256": sha256(REPO / "results/20260912-paper-triplet-normalized-preflight.json"),
-            "finding": "Historical v1 preflight: eight normalized initial-network training images gave 117 spikes at dt=.5ms versus 109 at .25ms with matched input events. This does not validate v2. New v2 plans retain the .5ms input grid but integrate the full event and learning dynamics at .0625ms; MNIST convergence is still unmeasured."},
         "references": ["https://doi.org/10.3389/fncom.2015.00099",
             "https://github.com/peter-u-diehl/stdp-mnist/blob/master/Diehl%26Cook_spiking_MNIST.py",
             "https://github.com/peter-u-diehl/stdp-mnist/blob/master/Diehl%26Cook_MNIST_random_conn_generator.py"]}
@@ -177,8 +202,9 @@ def checked_plan(output):
     for name, digest in plan["source_sha256"].items():
         assert sha256(REPO / name) == digest == sha256(output / "source_snapshot" / name)
     for source in plan["studies"].values():
-        assert sha256(source["path"]) == source["sha256"]
-    assert sha256(REPO / plan["preflight"]["path"]) == plan["preflight"]["sha256"]
+        assert sha256(artifact_path(source["path"], output)) == source["sha256"]
+    if "preflight" in plan:  # Existing v1 plans pinned a historical preflight file.
+        assert sha256(artifact_path(REPO / plan["preflight"]["path"], output)) == plan["preflight"]["sha256"]
     assert plan["numpy"] == np.__version__ and plan["sklearn"] == sklearn.__version__
     return plan
 
@@ -190,8 +216,9 @@ def run_seed(output, seed):
     folder = output / f"seed_{seed}"
     folder.mkdir()
     plan_hash = sha256(output / "plan.json")
-    study_path = Path(plan["studies"][str(seed)]["path"])
-    study = json.loads(study_path.read_text())
+    study_file = artifact_path(plan["studies"][str(seed)]["path"], output)
+    study = json.loads(study_file.read_text())
+    old_rows = study_rows(study, seed)
     train, valid, data = dataset(study)
     assert array_digest(train, data.train_y) == plan["raw_train_sha256"]
     assert array_digest(valid, data.validation_y) == plan["raw_validation_sha256"]
@@ -242,7 +269,7 @@ def run_seed(output, seed):
                            validation[0], validation[1], data.validation_y)
         assignments = np.asarray(scores["class_average"]["assignments"])
         result["reference"][condition] = {"decoders": scores, "state_sha256": network.state_digest(),
-            "checkpoint_path": str(path), "checkpoint_sha256": before, "cache_sha256": sha256(cache),
+            "checkpoint_path": relative_path(path, output), "checkpoint_sha256": before, "cache_sha256": sha256(cache),
             "weight_diagnostics": weight_diagnostics(network, models["initial"]),
             "mean_validation_spikes": float(validation[0].sum(axis=1).mean()),
             "unassigned_neurons": int((assignments < 0).sum()),
@@ -253,9 +280,8 @@ def run_seed(output, seed):
         assert directory_digest(path) == before
         print(f"SCORES seed={seed} {condition}: " + json.dumps({k: v["accuracy"] for k, v in scores.items()}), flush=True)
         atomic_json(folder / "summary.json", result)
-    old_rows = {r["condition"]: r for r in study["results"]}
     for condition in CONDITIONS:
-        cache_path = study_path.parent / f"seed_{seed}" / condition / "responses.npz"
+        cache_path = study_file.parent / f"seed_{seed}" / condition / "responses.npz"
         before = sha256(cache_path)
         with np.load(cache_path, allow_pickle=False) as cache:
             assert json.loads(str(cache["identity"])) == {
@@ -270,7 +296,8 @@ def run_seed(output, seed):
             for name in DECODERS[1:]:
                 assert scores[name]["predictions"] == old_rows[condition]["decoders"][name]["predictions"]
         assert sha256(cache_path) == before
-        result["cached_izhikevich"][condition] = {"decoders": scores, "cache_path": str(cache_path), "cache_sha256": before}
+        result["cached_izhikevich"][condition] = {"decoders": scores, "cache_path": relative_path(cache_path, output),
+                                                 "cache_sha256": before}
     checked_plan(output)
     assert sha256(output / "plan.json") == plan_hash
     result.update(complete=True, source_unchanged=True, completed_at=time.time())
@@ -288,7 +315,7 @@ def summarize(output):
         assert result["plan_sha256"] == sha256(output / "plan.json")
         for condition in CONDITIONS:
             row = result["reference"][condition]
-            assert directory_digest(Path(row["checkpoint_path"])) == row["checkpoint_sha256"]
+            assert directory_digest(pilot_checkpoint(row["checkpoint_path"], output)) == row["checkpoint_sha256"]
             cache_path = output / f"seed_{seed}" / f"{condition}-responses.npz"
             assert sha256(cache_path) == row["cache_sha256"]
             with np.load(cache_path, allow_pickle=False) as cache:
@@ -298,7 +325,7 @@ def summarize(output):
                     cache["validation_spikes"], cache["validation_voltages"], cache["validation_y"])
                 assert actual == row["decoders"]
             old = result["cached_izhikevich"][condition]
-            assert sha256(old["cache_path"]) == old["cache_sha256"]
+            assert sha256(artifact_path(old["cache_path"], output)) == old["cache_sha256"]
     summary = {"complete": True, "source_unchanged": True, "seeds": plan["seeds"],
         "plan_sha256": sha256(output / "plan.json"), "interpretation": INTERPRETATION, "results": {}}
     for architecture in ("reference", "cached_izhikevich"):
@@ -315,7 +342,7 @@ def summarize(output):
 def preflight(source_root, output):
     if output.exists():
         raise ValueError("Use a new preflight output file")
-    study = json.loads((source_root / "seed_201" / "summary.json").read_text())
+    study = json.loads(study_path(source_root, 201).read_text())
     train, _, data = dataset(study)
     initial = ReferenceNetwork()
     initial.normalize()

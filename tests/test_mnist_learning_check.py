@@ -103,7 +103,7 @@ def test_exclusions_cannot_silently_reduce_sample_budget(learning_setup):
 @pytest.mark.parametrize("condition", ["normalization_only", "stdp_normalized"])
 @pytest.mark.parametrize("normalization", ["population_mean", "initial_per_neuron"])
 @pytest.mark.parametrize("stdp_scale", [.2, 2.])
-@pytest.mark.parametrize("learning_rule", ["pair", "post_trace"])
+@pytest.mark.parametrize("learning_rule", ["pair", "post_trace", "pair_arrival"])
 def test_sample_boundary_resume_matches_uninterrupted_training(learning_setup, tmp_path, condition, normalization, stdp_scale, learning_rule):
     brain, data, config, *_ = learning_setup
     brain = mn.build_brain(seed=5, stdp_scale=stdp_scale)
@@ -122,6 +122,11 @@ def test_sample_boundary_resume_matches_uninterrupted_training(learning_setup, t
     assert partial["completed_samples"] == 5
     assert simulation_digest(full) == simulation_digest(resumed)
     assert complete["weight_deltas"] == continued["weight_deltas"]
+    if learning_rule == "pair_arrival" and condition == "stdp_normalized":
+        assert complete["arrival_state"] == continued["arrival_state"]
+        assert partial["arrival_state"]["step_count"] == 5 * (config.train_steps + config.rest_steps)
+    else:
+        assert "arrival_state" not in complete
     assert complete["norm_target"] == continued["norm_target"]
     assert original_files == directory_digest(checkpoint)
     if normalization == "initial_per_neuron":
@@ -132,12 +137,15 @@ def test_sample_boundary_resume_matches_uninterrupted_training(learning_setup, t
         assert any(row["raw_stdp_l1"] > 0 for row in complete["weight_deltas"])
 
 
-def test_standard_condition_matches_existing_training_loop(learning_setup, tmp_path):
+@pytest.mark.parametrize("rule", ["pair", "pair_arrival", "post_trace"])
+def test_standard_condition_matches_existing_training_loop(learning_setup, tmp_path, rule):
     brain, data, config, *_ = learning_setup
+    config = replace(config, learning_rule=rule)
     reference = copy.deepcopy(brain)
     with patch.object(mn, "REST_STEPS", config.rest_steps):
         target = mn.train_unsupervised(reference, data.train_X, epochs=config.epochs,
-                                       train_present_steps=config.train_steps, seed=5, log_every=0)
+                                       train_present_steps=config.train_steps, seed=5, log_every=0,
+                                       learning_rule=rule)
     actual, progress = train_condition(brain, data, config, 5, "stdp_normalized", tmp_path, {})
     assert progress["norm_target"] == target
     assert simulation_digest(reference) == simulation_digest(actual)

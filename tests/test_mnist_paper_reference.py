@@ -217,3 +217,40 @@ def test_retry_cap_does_not_silently_drop_blank_images():
     config = small(presentation_ms=1., rest_ms=0., max_attempts=2)
     with pytest.raises(RuntimeError, match='retry budget'):
         frozen_responses(ReferenceNetwork(config), np.zeros((1, 8)), [10], seed=42)
+
+
+@pytest.mark.parametrize("version,substeps", [(1, 1), (2, 8)])
+def test_frozen_rest_only_between_attempts(monkeypatch, version, substeps):
+    config = small(dynamics_version=version, integration_substeps=substeps,
+                   presentation_ms=8., rest_ms=2., input_delay_max=0., min_spikes=1, max_attempts=2)
+    network = ReferenceNetwork(config)
+    network.weights[:] = .9
+    before = network.state_digest()
+    weak = np.zeros((16, 8), dtype=bool)
+    weak[-1, 0] = True
+    strong = np.ones_like(weak)
+
+    # First image passes immediately, second one needs a retry with residual state.
+    reference = copy.deepcopy(network)
+    reference.reset_transients()
+    first = reference.advance(strong)
+    reference.rest()
+    reference.reset_transients()
+    assert not reference.advance(weak)[0].any()
+    reference.rest()
+    second = reference.advance(strong)
+    reference.rest()
+    tapes = iter((strong, weak, strong))
+    monkeypatch.setattr("examples.mnist_paper_reference.poisson_tape", lambda *a, **k: next(tapes))
+    rests = []
+    original = ReferenceNetwork.rest
+    def counted_rest(model):
+        rests.append(model.step_count)
+        original(model)
+    monkeypatch.setattr(ReferenceNetwork, "rest", counted_rest)
+    spikes, volts, attempts = frozen_responses(network, np.ones((2, 8)), [12, 14], seed=17)
+    assert rests == [16]
+    np.testing.assert_array_equal(attempts, [1, 2])
+    np.testing.assert_array_equal(spikes, [first[0], second[0]])
+    np.testing.assert_array_equal(volts, [first[2], second[2]])
+    assert network.state_digest() == before

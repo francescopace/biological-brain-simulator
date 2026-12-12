@@ -92,6 +92,16 @@ def test_invalid_fresh_budget_is_rejected(split, count):
         check.additional_validation(raw, labels, data, per_class=count, classes=(0, 1))
 
 
+def test_fresh_rows_respect_prior_exclusions(split):
+    raw, labels, source = split
+    first = check.additional_validation(raw, labels, source, per_class=5, classes=(0, 1))
+    reserved = first.manifest["validation_ids"]
+    source = replace(source, manifest=dict(source.manifest, excluded_ids=reserved))
+    fresh = check.additional_validation(raw, labels, source, per_class=5, classes=(0, 1))
+    assert set(reserved) <= set(fresh.manifest["excluded_ids"])
+    assert not set(reserved) & set(fresh.manifest["validation_ids"])
+
+
 def test_invalid_source_partition_is_rejected(split):
     raw, labels, data = split
     data = replace(data, manifest=dict(data.manifest, validation_ids=data.manifest["train_ids"]))

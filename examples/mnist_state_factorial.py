@@ -84,10 +84,11 @@ def main():
     study = json.loads((args.study / "summary.json").read_text())
     if not study["complete"]:
         parser.error("The source study must be complete")
-    rows = {r["condition"]: r for r in study["results"] if r["seed"] == args.seed}
+    rows = {r["condition"]: r for r in study["results"]
+            if r["seed"] == args.seed and r["condition"] in CONDITIONS}
     if set(rows) != set(CONDITIONS) or len({r["initial_sha256"] for r in rows.values()}) != 1:
         parser.error("All three controls must share the same initialization")
-    config = LearningConfig(**study["signature"]["config"])
+    config = LearningConfig.from_study(study["signature"]["config"])
     root = Path(__file__).resolve().parent.parent
     sources = [Path(__file__), root / "examples/mnist_learning_check.py",
                root / "examples/mnist_benchmark.py", root / "examples/training_checkpoint.py",
@@ -95,7 +96,8 @@ def main():
     hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config,
+                           excluded_ids=study["signature"].get("excluded_ids", []))
     del raw
     if data.manifest != study["dataset"]:
         raise ValueError("Source study dataset mismatch")
@@ -141,7 +143,8 @@ def main():
         row = {"weights": weights, "theta": theta, "wall_s": time.perf_counter() - start,
                "validation": response_summary(validation),
                "decoders": probe_decoders(readout, data.train_y[data.readout_indices], validation,
-                                           data.validation_y, config, mn.CLASSES)}
+                                           data.validation_y, config, mn.CLASSES,
+                                           center=study["signature"].get("center_template_voltage", False))}
         payload["results"].append(row)
         atomic_json(args.output / "summary.json", payload)
         print("END " + json.dumps({d: v["accuracy"] for d, v in row["decoders"].items()}), flush=True)

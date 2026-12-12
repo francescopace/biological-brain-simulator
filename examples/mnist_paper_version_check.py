@@ -2,7 +2,9 @@
 
 Inputs and exposure come from the archived early-training study. Historical
 sources are verified against their snapshots, never against current code or
-rewritten hashes. No accuracy, classifier fitting, or automatic longer run.
+rewritten hashes. New paths are relative to the plan directory. Use verify
+to check an existing archive without running workers or rewriting results.
+No accuracy, classifier fitting, or automatic longer run.
 """
 
 from __future__ import annotations
@@ -17,6 +19,7 @@ import time
 
 import numpy as np
 
+from examples.mnist_paper_paths import artifact_path, relative_path
 from examples.mnist_paper_reference import ReferenceConfig, ReferenceNetwork, poisson_tape
 from examples.training_checkpoint import atomic_json, directory_digest
 
@@ -201,8 +204,9 @@ def make_plan(source_root, output):
         require(sha256(archived) == digest, f"Historical source snapshot changed: {name}")
         inputs[str(archived)] = digest
     for name, digest in parent["input_files"].items():
-        require(sha256(name) == digest, f"Historical input changed: {name}")
-        inputs[name] = digest
+        path = artifact_path(name, source_root)
+        require(sha256(path) == digest, f"Historical input changed: {name}")
+        inputs[str(path)] = digest
     rows = []
     for row in parent["initial_rows"]:
         seed = row["seed"]
@@ -211,30 +215,36 @@ def make_plan(source_root, output):
         require(study["complete"] and study["source_unchanged"] and study["coarse_training_exact_replay"] and
                 study["plan_sha256"] == sha256(parent_path) and study["seed"] == seed, "Historical seed is incomplete")
         inputs[str(path)] = sha256(path)
-        initial = ReferenceNetwork.load(row["checkpoint"], row["checkpoint_metadata"])
+        checkpoint = artifact_path(row["checkpoint"], source_root)
+        initial = ReferenceNetwork.load(checkpoint, row["checkpoint_metadata"])
         require(initial.state_digest() == row["state_sha256"] and initial.config.dynamics_version == 1 and initial.step_count == 0,
                 "Historical initialization differs")
         checkpoints = {a: study["checkpoints"][f"1__{a}"] for a in ARMS}
         for entry in [dict(path=row["checkpoint"], sha256=row["checkpoint_sha256"]), *checkpoints.values()]:
-            require(directory_digest(entry["path"]) == entry["sha256"], "Historical checkpoint changed")
-            for f in Path(entry["path"]).rglob("*"):
+            directory = artifact_path(entry["path"], source_root)
+            require(directory_digest(directory) == entry["sha256"], "Historical checkpoint changed")
+            entry["path"] = relative_path(directory, output)
+            for f in directory.rglob("*"):
                 if f.is_file():
                     inputs[str(f)] = sha256(f)
         require(len(parent["records"][str(seed)]) == 50, "Wrong prefix length")
         np.testing.assert_array_equal([r["training_index"] for r in parent["records"][str(seed)]],
                                        np.random.default_rng(seed).permutation(len(parent["train_ids"]))[:50])
-        rows.append({k: row[k] for k in ("seed", "checkpoint", "checkpoint_metadata", "state_sha256")} |
-                    {"legacy_final": checkpoints, "configs": {v: asdict(variant_copy(initial, v).config) for v in VARIANTS}})
+        rows.append({k: row[k] for k in ("seed", "checkpoint_metadata", "state_sha256")} |
+                    {"checkpoint": relative_path(checkpoint, output), "legacy_final": checkpoints,
+                     "configs": {v: asdict(variant_copy(initial, v).config) for v in VARIANTS}})
     with np.load(source_root/"images.npz", allow_pickle=False) as data:
         for field in ("train_ids", "probe_ids", "probe_labels"):
             np.testing.assert_array_equal(data[field], parent[field])
         require(data["train_images"].shape == (1000, 784) and data["probe_images"].shape == (20, 784), "Unexpected data dimensions")
         require(not set(data["train_ids"]) & set(data["probe_ids"]), "Training/probe overlap")
         np.testing.assert_array_equal(np.bincount(data["probe_labels"], minlength=10), np.full(10, 2))
-    names = ("examples/mnist_paper_version_check.py", "examples/mnist_paper_reference.py", "examples/training_checkpoint.py")
+    names = ("examples/mnist_paper_version_check.py", "examples/mnist_paper_reference.py",
+             "examples/mnist_paper_paths.py", "examples/training_checkpoint.py")
     hashes = {name: sha256(REPO/name) for name in names}
-    plan = dict(created_at=time.time(), protocol_version=1, source_root=str(source_root),
-                source_sha256=hashes, input_files=inputs, seeds=parent["seeds"], rows=rows,
+    plan = dict(created_at=time.time(), protocol_version=1, source_root=relative_path(source_root, output),
+                source_sha256=hashes, input_files={relative_path(p, output): h for p, h in inputs.items()},
+                seeds=parent["seeds"], rows=rows,
                 records=parent["records"], train_ids=parent["train_ids"], probe_ids=parent["probe_ids"],
                 training_images=50, milestones=[10, 25, 50], variants={k: list(v) for k, v in VARIANTS.items()},
                 probe_dynamics_version=2, probe_substeps=16, poisson_seed_offset=parent["poisson_seed_offset"],
@@ -248,15 +258,17 @@ def make_plan(source_root, output):
     print("PLANNED: three seeds, 50 matched images, v1/v2/v2_half, two learning arms, 20 common-grid probes", flush=True)
 
 
-def checked_plan(output):
+def checked_plan(output, *, archive=False):
     plan = json.loads((output/"plan.json").read_text())
     require(plan["protocol_version"] == 1 and plan["variants"] == {k: list(v) for k, v in VARIANTS.items()} and
             plan["training_images"] == 50 and plan["milestones"] == [10, 25, 50] and
             plan["probe_dynamics_version"] == 2 and plan["probe_substeps"] == 16 and plan["numpy"] == np.__version__, "Protocol differs")
     for name, digest in plan["source_sha256"].items():
-        require(sha256(REPO/name) == digest == sha256(output/"source_snapshot"/name), f"Current source changed: {name}")
+        require(sha256(output/"source_snapshot"/name) == digest, f"Source snapshot changed: {name}")
+        if not archive:
+            require(sha256(REPO/name) == digest, f"Current source changed: {name}")
     for name, digest in plan["input_files"].items():
-        require(sha256(name) == digest, f"Input changed: {name}")
+        require(sha256(artifact_path(name, output)) == digest, f"Input changed: {name}")
     return plan
 
 
@@ -267,12 +279,12 @@ def run_seed(output, seed):
     folder.mkdir()
     plan_hash = sha256(output/"plan.json")
     row = next(r for r in plan["rows"] if r["seed"] == seed)
-    initial = ReferenceNetwork.load(row["checkpoint"], row["checkpoint_metadata"])
+    initial = ReferenceNetwork.load(artifact_path(row["checkpoint"], output), row["checkpoint_metadata"])
     require(initial.state_digest() == row["state_sha256"], "Initial state differs")
     started = time.monotonic()
     result = dict(complete=False, seed=seed, plan_sha256=plan_hash, milestones={})
     atomic_json(folder/"summary.json", result)
-    with np.load(Path(plan["source_root"])/"images.npz", allow_pickle=False) as data:
+    with np.load(artifact_path(plan["source_root"], output)/"images.npz", allow_pickle=False) as data:
         train, probe = data["train_images"], data["probe_images"]
     def progress(n, models, history, costs):
         if n in plan["milestones"]:
@@ -294,7 +306,7 @@ def run_seed(output, seed):
             path = folder/"checkpoints"/name
             metadata = dict(plan_sha256=plan_hash, seed=seed, name=name, completed_images=50)
             network.save(path, metadata)
-            result["checkpoints"][name] = dict(path=str(path.resolve()), metadata=metadata,
+            result["checkpoints"][name] = dict(path=relative_path(path, output), metadata=metadata,
                 sha256=directory_digest(path), state_sha256=network.state_digest())
     atomic_json(folder/"summary.json", result)
     probes = {}
@@ -318,10 +330,11 @@ def run_seed(output, seed):
     print(f"COMPLETE seed={seed}", flush=True)
 
 
-def summarize(output):
-    if (output/"summary.json").exists():
-        raise FileExistsError(output/"summary.json")
-    plan = checked_plan(output)
+def summarize(output, *, verify=False):
+    destination = output/"summary.json"
+    if not verify and destination.exists():
+        raise FileExistsError(destination)
+    plan = checked_plan(output, archive=verify)
     plan_hash = sha256(output/"plan.json")
     studies = []
     for row in plan["rows"]:
@@ -330,12 +343,13 @@ def summarize(output):
         result = json.loads((folder/"summary.json").read_text())
         require(result["complete"] and result["source_unchanged"] and result["legacy_full_state_replay"] and
                 result["plan_sha256"] == plan_hash and result["seed"] == seed, "Incomplete seed result")
-        initial = ReferenceNetwork.load(row["checkpoint"], row["checkpoint_metadata"])
+        initial = ReferenceNetwork.load(artifact_path(row["checkpoint"], output), row["checkpoint_metadata"])
         models = {v: {} for v in VARIANTS}
         require(set(result["checkpoints"]) == {f"{v}__{a}" for v in VARIANTS for a in ARMS}, "Missing checkpoint")
         for name, item in result["checkpoints"].items():
-            require(directory_digest(item["path"]) == item["sha256"], "Learned checkpoint changed")
-            network = ReferenceNetwork.load(item["path"], item["metadata"])
+            path = artifact_path(item["path"], output)
+            require(directory_digest(path) == item["sha256"], "Learned checkpoint changed")
+            network = ReferenceNetwork.load(path, item["metadata"])
             v, arm = name.split("__")
             require(network.state_digest() == item["state_sha256"] and asdict(network.config) == row["configs"][v], "Learned state differs")
             if v == "v1":
@@ -351,16 +365,21 @@ def summarize(output):
                              for v in VARIANTS for a in ARMS}
                 require(response_metrics(responses) == result[metric], "Response metrics differ")
         studies.append(result)
-    checked_plan(output)
+    checked_plan(output, archive=verify)
     require(sha256(output/"plan.json") == plan_hash, "Plan changed")
-    atomic_json(output/"summary.json", dict(complete=True, source_unchanged=True, plan_sha256=plan_hash,
-                seeds=plan["seeds"], interpretation=INTERPRETATION, results=studies))
-    print(f"SUMMARIZED: {output/'summary.json'}", flush=True)
+    summary = dict(complete=True, source_unchanged=True, plan_sha256=plan_hash, seeds=plan["seeds"],
+                   interpretation=plan.get("interpretation", INTERPRETATION), results=studies)
+    if verify:
+        require(json.loads(destination.read_text()) == summary, "Archived summary differs")
+        print(f"VERIFIED: {destination}", flush=True)
+    else:
+        atomic_json(destination, summary)
+        print(f"SUMMARIZED: {destination}", flush=True)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("plan", "run", "summarize"))
+    parser.add_argument("mode", choices=("plan", "run", "summarize", "verify"))
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--source-root", type=Path, default=Path("results/20260913-paper-training-grid"))
     parser.add_argument("--seed", type=int)
@@ -372,7 +391,7 @@ def main():
             parser.error("run requires --seed")
         run_seed(args.output, args.seed)
     else:
-        summarize(args.output)
+        summarize(args.output, verify=args.mode == "verify")
 
 
 if __name__ == "__main__":

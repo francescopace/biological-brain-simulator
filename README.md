@@ -44,19 +44,74 @@ The repository contains supervised R-STDP, reward-modulated navigation, and unsu
 
 ## Quickstart
 
-**Requirements:** Python >= 3.10, plus PyTorch, matplotlib, networkx, and scikit-learn as listed in `requirements.txt`.
+Use Python 3.10 or later. Run the commands from the repository root in an activated virtual environment.
 
 ```bash
-pip install -r requirements.txt
+python -m pip install -r requirements.txt
 
-# Run from the project root
+# Pick one example
 python examples/association_demo.py
 python examples/growth_demo.py
 python examples/iris_benchmark.py      # classification benchmark
 python examples/grid_nav_benchmark.py  # grid navigation benchmark
-python examples/mnist_benchmark.py     # MNIST benchmark (10-class, 784+400+400)
-python examples/mnist_diagnosis.py     # short MNIST diagnosis sweeps
 ```
+
+### Restarting MNIST experiments
+
+Start with a small paired study. The first run downloads MNIST from OpenML and caches it in `.sklearn_data/`. This study uses 100 training images, 50 labels from those images and 100 separate validation images. All 200 images come from the canonical training partition.
+
+```bash
+BRAIN_DEVICE=cpu python -m examples.mnist_learning_check --output results/screen \
+  --seeds 301 302 303 --split-seed 20261212 \
+  --train-per-class 10 --readout-per-class 5 --validation-per-class 10 \
+  --compare-pair-timing --tune-readout
+```
+
+Open `results/screen/summary.json` and check that `complete` is true. Under `timing_comparison.paired_effects`, `stdp_normalized_minus_normalization_only` gives the change in spike-only accuracy in percentage points. A positive value favors STDP. Check the [paired intervals and controls](BENCHMARKS.md#paired-arrival-and-emission-check) before interpreting a gain.
+
+Use a new output directory for each study. To continue after an interruption, repeat the same command with `--resume`. Keep the code, device, kernel, dependencies and data unchanged. The study skips completed conditions and continues training from the last saved image boundary. Set `--checkpoint-every 25` at the start for more frequent checkpoints. The default is 100 images.
+
+| What you want to measure | Command or option |
+|---|---|
+| Effect of STDP timing | Add `--compare-pair-timing` to the learning check to include the emission-timed control. |
+| Accuracy at a fixed label budget | Add `--tune-readout` to compare a ridge classifier selected with training labels against the fixed decoders and pixel controls. |
+| Sensitivity to readout settings | Run `python -m examples.mnist_diagnosis --experiment readout` on a training-only split. |
+| Generalization after choosing a protocol | Run the full benchmark once using the reserved test cohort. |
+
+#### Full MNIST benchmark
+
+The full benchmark trains on **50,000 images**, fits a readout on 5,000 of them, then evaluates 500 canonical test images. Reserve this run for a final evaluation. The new test cohort skips the 50 previously sampled images per digit, including the old diagnostic subset.
+
+```bash
+python -m examples.mnist_benchmark
+```
+
+The defaults are arrival-timed feedforward STDP, matched excitatory-to-inhibitory weight 64 and a ridge classifier selected by cross-validation on training labels. Use `--decoder template` for the centered 70/30 spike and voltage classifier. For a historical comparison, use `--learning-rule pair --exc-to-inh-weight 8 --decoder legacy_template --test-cohort historical`. The historical cohort was used in earlier parameter selection.
+
+#### Optional CPU acceleration
+
+On macOS or Linux with a C11 compiler available as `cc`, build the optional float32 Heun kernel once and rebuild it after any kernel source change. The example below repeats seed 301 of the small study using the same images and label budget.
+
+```bash
+python -m examples.build_heun
+BRAIN_DEVICE=cpu BRAIN_NATIVE_HEUN=1 python -m examples.mnist_learning_check \
+  --output results/native-screen --seeds 301 --split-seed 20261212 \
+  --train-per-class 10 --readout-per-class 5 --validation-per-class 10 \
+  --compare-pair-timing --tune-readout
+```
+
+Leave `BRAIN_NATIVE_HEUN` unset for the standard NumPy path. If the requested library cannot load, Python warns and falls back to NumPy. Check `signature.native_heun` in the summary to see whether it loaded. See the [CPU timing and parity checks](BENCHMARKS.md#cpu-kernels-and-frozen-inference).
+
+### Running the tests
+
+```bash
+python -m pip install pytest
+BRAIN_DEVICE=cpu python -m pytest -q -rs
+# After building the optional kernel
+BRAIN_DEVICE=cpu BRAIN_NATIVE_HEUN=1 python -m pytest -q -rs
+```
+
+Tests that require the compiled kernel, CUDA or MPS skip when the corresponding backend is unavailable. The dataset cache, compiled library and experiment outputs under `results/` are excluded from Git. Keep a copy of the complete study directory to preserve checkpoints, predictions, row IDs and source snapshots.
 
 ## Project structure
 
@@ -65,6 +120,8 @@ src/
 ├── __init__.py      # Public API re-exports
 ├── neuron.py        # Neuron types and Izhikevich parameters
 ├── integration.py   # Stable Heun dynamics, CPU loop and legacy Euler compatibility
+├── heun_native.py   # Optional CPU kernel loader and input checks
+├── heun_native.c    # Float32 Heun integration
 ├── synapse.py       # Neurotransmitter types and properties
 ├── device.py        # Compute device selection (CPU/MPS/CUDA)
 ├── region.py        # Brain region (vectorized PyTorch tensors)
@@ -82,7 +139,12 @@ examples/
 ├── growth_demo.py            # A brain that grows from scratch
 ├── iris_benchmark.py         # Iris classification with R-STDP
 ├── grid_nav_benchmark.py     # Grid navigation with R-STDP
-├── mnist_benchmark.py        # MNIST benchmark: 10-class unsupervised STDP
+├── mnist_benchmark.py        # Unsupervised STDP with a labelled MNIST readout
+├── mnist_arrival_stdp.py     # Pair STDP using per-delay spike arrival history
+├── mnist_learning_check.py   # Paired training controls, checkpoints and readout probes
+├── mnist_paper_check.py      # Separate conductance-LIF reference pilot
+├── build_heun.py             # Explicit local build of the C kernel
+├── heun_kernel_check.py      # Training and inference parity and timings
 ├── mnist_diagnosis.py        # MNIST diagnosis: readout / inhibition / STDP / theta sweeps
 ├── fewshot_benchmark.py      # Few-shot learning: SNN vs MLP data efficiency
 ├── forgetting_benchmark.py   # Catastrophic forgetting: sequential task retention
@@ -90,7 +152,7 @@ examples/
 ├── sleep_benchmark.py        # Sleep/replay: consolidation benefit measurement
 └── growth_benchmark.py       # Growth vs fixed: structural plasticity ablation
 
-BENCHMARKS.md              # Concise benchmark notes, results, and caveats
+BENCHMARKS.md              # Experimental protocols, results and limitations
 ```
 
 ## Usage
@@ -177,19 +239,17 @@ The repository includes three reference benchmark protocols. Their validation st
 |---|---|---|---|
 | Iris classification | `examples/iris_benchmark.py` | Can reward-modulated local plasticity solve a standard supervised classification task? | Revalidated at 90% spike-only test accuracy (27/30), one seed; epoch selected on separate validation data |
 | Grid navigation | `examples/grid_nav_benchmark.py` | Can the simulator learn a usable control policy with reward-modulated spiking dynamics? | Calibrated readout solves all 24 starts entirely through spikes on three seeds; mean 4.25 steps across seeds in the fixed 5×5 world |
-| MNIST | `examples/mnist_benchmark.py` | Can the simulator scale to a non-trivial unsupervised vision benchmark? | Canonical MNIST split, train-only preprocessing, fixed WTA and adaptive theta; revalidation pending |
+| MNIST | `examples/mnist_benchmark.py` | Can unsupervised plasticity improve digit recognition? | The decoder improves on frozen networks. Two short paired studies show no consistent spike-only gain from STDP. Full test evaluation pending. |
 
-A smaller MNIST study trained three networks on 1,000 images and fitted each ridge readout on 100 labelled images from that training set. Centering each image's voltage features across excitatory neurons raised mean accuracy from 61.54% to 63.04%, a gain of 1.50 percentage points. Both decoders used the same 800 additional validation images for every network, excluding the source studies' training and prior validation images. The canonical test set was not used in this comparison. See the [voltage-centering results](BENCHMARKS.md#decoder-only-voltage-centering-screen) for per-seed scores and checks.
+On three frozen networks trained in September, the updated decoder raised mean validation accuracy from **51.42% to 69.88%** with the same 100 labels. The matched control without STDP reached **70.71%**. In two new, disjoint training/validation splits, arrival-timed STDP changed spike-only accuracy by **+1.67** and **−2.00** percentage points relative to normalization alone. Both paired intervals include zero. See the [current protocol and measurements](BENCHMARKS.md#december-mnist-protocol).
 
-`examples/mnist_learning_check.py` reports the centered-voltage ridge alongside its three existing decoders. The gain comes from the readout on fixed networks; it does not establish better STDP learning. The main MNIST benchmark retains its template classifier. Its full 50,000-image training run and canonical test evaluation remain to be repeated with the corrected simulator.
+### Earlier MNIST studies
 
-A subsequent fixed-budget check varied 100-label readout subsets on three frozen networks and reused 800 validation images. The STDP condition averaged **62.54% with centered-voltage ridge** and **36.02% with spike-only ridge**; neither comparison showed a consistent STDP benefit over its matched control. These are validation sensitivity measurements, not a new canonical test score. See the [fixed-budget results](BENCHMARKS.md#readout-sensitivity-at-a-fixed-100-label-budget).
+The [voltage-centering study](BENCHMARKS.md#decoder-only-voltage-centering-screen) and [label-budget study](BENCHMARKS.md#readout-sensitivity-at-a-fixed-100-label-budget) varied the decoder on frozen networks. Both used 100 labels and 800 validation images. Each study has its own validation split.
 
-An [isolated conductance-LIF reference pilot](BENCHMARKS.md#isolated-conductance-lif-reference-pilot) tests the triplet-STDP variant in Diehl and Cook's released code. Its completed paired experiment found a consistent STDP benefit in spike-based classification across three seeds. A subsequent [train-only decoder selection](BENCHMARKS.md#train-only-spikevoltage-decoder-selection) improved the combined spike/voltage readout without retraining the network. A [frozen evaluation on new images](BENCHMARKS.md#frozen-decoder-evaluation-on-fresh-mnist-images) confirmed the decoder gain, while finding only a small, uncertain advantage over voltage-only decoding and the initial network. Separate [frozen-inference](BENCHMARKS.md#frozen-inference-timestep-sensitivity) and [early-training](BENCHMARKS.md#early-training-timestep-sensitivity) diagnostics replay matched input events across timestep grids; [weight/theta swaps](BENCHMARKS.md#frozen-weight-and-threshold-swaps) probe their separate effects without retraining. The linked reports separate these effects from the numerical limits. This experimental implementation leaves Iris and the production simulator unchanged and does not reproduce the paper's 87% power-law result.
+The [conductance-LIF pilot](BENCHMARKS.md#isolated-conductance-lif-reference-pilot) used a separate simulator with triplet STDP. Its v1 networks showed a consistent gain with a spike-based classifier. [Train-only decoder selection](BENCHMARKS.md#train-only-spikevoltage-decoder-selection) improved the combined readout, which reached **69.27%** on [1,000 additional validation images](BENCHMARKS.md#frozen-decoder-evaluation-on-fresh-mnist-images). The advantage over the initial network was small and uncertain.
 
-A [deterministic timing audit](BENCHMARKS.md#deterministic-spike-timing-and-refractory-audit) identified late-inhibition effects and a decimal-grid refractory defect. The [corrected reference v2](BENCHMARKS.md#corrected-reference-dynamics-v2) uses integer refractory deadlines and eight complete internal steps per 0.5 ms input interval. Existing checkpoints retain v1 dynamics. A [matched 50-image training check](BENCHMARKS.md#matched-v1v2-early-training-check) found that halving v2's step still changes learned weights and neuron-level responses substantially; v2 used about 3.19 times v1's process CPU time in that short paired comparison. The reported MNIST scores, including 69.27% on fresh validation images, belong to v1. V2 accuracy has not yet been measured.
-
-`BENCHMARKS.md` records the protocols, results and limitations. The benchmark scripts define the exact hyperparameters.
+The [timing audit](BENCHMARKS.md#deterministic-spike-timing-and-refractory-audit) led to [v2 dynamics](BENCHMARKS.md#corrected-reference-dynamics-v2), which use integer refractory deadlines and finer internal steps. [Matched training](BENCHMARKS.md#matched-v1v2-early-training-check) remains sensitive to timestep size. The [20-image v2 check](BENCHMARKS.md#cpu-kernels-and-frozen-inference) verifies classification on saved checkpoints. A full v2 accuracy study is still pending.
 
 ## Computational performance
 
@@ -199,9 +259,9 @@ Key techniques:
 
 - **PyTorch tensors** on CPU: profiling through 3200 neurons and 2.9M synapses showed CPU outperforming MPS. GPU kernel launch overhead dominates the tested conditional operations, `torch.compile` falls back because of dynamic shapes, and masked full-tensor approaches process the roughly 95-99% of inactive synapses. See [BENCHMARKS.md](BENCHMARKS.md) for measurements. Use `BRAIN_DEVICE=mps` to profile other network sizes or densities.
 - **Vectorized Izhikevich integration**: new networks use second-order Heun integration with stability-limited internal steps, capped at `0.1ms` by default. The external timestep still controls synapses, plasticity and spike timestamps. Version 4/5 checkpoints retain their legacy Euler dynamics; version 6 saves the method and step cap for each region. See [BENCHMARKS.md](BENCHMARKS.md) for the numerical checks and remaining validation work.
-- **CPU Heun loop**: compatible float32/float64 CPU arrays use NumPy operations in the same order as the PyTorch reference. GPU, autograd, scalar and mixed-dtype inputs retain the PyTorch loop. Whole-training state/RNG and inference responses are checked for exact equality; the measured speedups are relative to Heun, not the former Euler model.
+- **CPU Heun loop** uses NumPy by default for compatible float32 and float64 CPU inputs. The optional C kernel handles aligned, contiguous float32 inputs. GPU, autograd, scalar and mixed-dtype inputs use PyTorch. In a [one-thread MNIST check](BENCHMARKS.md#cpu-kernels-and-frozen-inference), C was 1.67× faster than NumPy for training and 1.44× faster for inference.
 - **Ring buffer** for spike delays: `index_add_` deposits postsynaptic currents into future slots; each timestep reads and clears the current slot
-- **Event-driven STDP**: nearest-neighbor pairing updates synapses whose pre or post neuron fired this step. Large, sparsely active CPU pathways use checked adjacency indices; other cases retain the PyTorch scan. Indexed updates preserve the original synapse and LTP/LTD order.
+- **Event-driven STDP** updates synapses indexed by presynaptic or postsynaptic events. The MNIST feedforward rule groups presynaptic events by source and delay to match arrival times. Other pathways keep their own event timing. Indexed updates preserve synapse order and apply potentiation before depression.
 - **Sparse scatter/gather propagation**: synapses remain in COO-style parallel arrays. CPU adjacency lookup avoids gathering every connection's firing flag, while comparing endpoint arrays with a cached snapshot to detect topology edits. This validity check still scans all endpoints; transmission updates only the selected live synapses. Small pathways, dense activity and non-CPU devices use `fired[syn_pre]` filtering.
 - **Vectorized stimulus encoding**: rate, temporal, and population coding run in a single tensor operation instead of per-neuron Python loops
 - **Vectorized synaptogenesis**: co-activity scoring uses `torch.outer` instead of nested Python loops

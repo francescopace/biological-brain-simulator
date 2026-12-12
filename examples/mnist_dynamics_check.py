@@ -44,7 +44,7 @@ def variant(source, method, exc_only, max_step):
     return model
 
 
-def run_case(source, data, config, folder, *, method, exc_only, max_step, probe_samples=8):
+def run_case(source, data, config, folder, *, method, exc_only, max_step, probe_samples=8, center=None):
     model = variant(source, method, exc_only, max_step)
     before = simulation_digest(model)
     start = time.perf_counter()
@@ -56,7 +56,7 @@ def run_case(source, data, config, folder, *, method, exc_only, max_step, probe_
         "model_sha256": before, "live_feedforward": int(proj.syn_alive[:proj.n_synapses].sum()),
         "response_wall_s": response_s,
         "decoders": probe_decoders(readout, data.train_y[data.readout_indices], validation,
-                                   data.validation_y, config, mn.CLASSES),
+                                   data.validation_y, config, mn.CLASSES, center=center),
         "mean_exc_spikes": float(validation.spikes.sum(axis=1).mean()),
         "silent_validation_images": int((validation.spikes.sum(axis=1) == 0).sum()),
     }
@@ -80,7 +80,7 @@ def main():
     if not np.isfinite(args.max_step) or args.max_step <= 0:
         parser.error("max-step must be finite and positive")
     study = json.loads((args.study / "summary.json").read_text())
-    config = LearningConfig(**study["signature"]["config"])
+    config = LearningConfig.from_study(study["signature"]["config"])
     root = Path(__file__).resolve().parent.parent
     sources = [Path(__file__), root / "examples/mnist_benchmark.py", root / "examples/mnist_learning_check.py",
                root / "examples/mnist_numerics_check.py", root / "examples/mnist_optimization_check.py",
@@ -91,7 +91,7 @@ def main():
     original = simulation_digest(source)
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    data = prepare_dataset(raw.data, raw.target, config, excluded_ids=study["signature"].get("excluded_ids", []))
     del raw
     if data.manifest != study["dataset"]:
         raise ValueError("Study split or preprocessing does not match")
@@ -111,7 +111,8 @@ def main():
     for i, (method, exc_only, max_step) in enumerate(cases):
         print(f"START {i+1}/{len(cases)} method={method} exc_only={exc_only} h={max_step}", flush=True)
         result = run_case(source, data, config, args.output / f"case_{i}",
-                          method=method, exc_only=exc_only, max_step=max_step)
+                          method=method, exc_only=exc_only, max_step=max_step,
+                          center=study["signature"].get("center_template_voltage", False))
         payload["results"].append(result)
         atomic_json(args.output / "summary.json", payload)
         print("END " + json.dumps({"method": method, "exc_only": exc_only, "h": max_step,

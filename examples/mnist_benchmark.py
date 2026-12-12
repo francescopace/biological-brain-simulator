@@ -1,5 +1,5 @@
 """
-MNIST benchmark — unsupervised STDP + template readout.
+MNIST benchmark with unsupervised STDP and a labelled readout.
 
 Full Step 3 benchmark following the Diehl & Cook 2015 architecture:
 
@@ -9,13 +9,12 @@ Full Step 3 benchmark following the Diehl & Cook 2015 architecture:
 - unsupervised STDP on input->cortex feedforward synapses
 - adaptive excitability thresholds + per-neuron weight normalization
 - L1 intensity equalization for balanced cross-class drive
-- class readout from cortex response templates (spike + voltage blend)
-
-Target: 85-90% accuracy (Diehl & Cook 2015 achieved 95% with 6400 exc neurons).
+- train-only ridge selection or class templates using spikes and voltages
 """
 
 from __future__ import annotations
 
+import argparse
 from dataclasses import dataclass
 import math
 import sys
@@ -29,11 +28,13 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from examples._utils import confusion_matrix, quiet_steps
 from examples._utils import can_reuse_independent_inference, inference_brain, reset_independent_state
-from examples.mnist_trace_stdp import PostTraceSTDP, validate_learning_rule
+from examples.mnist_arrival_stdp import ArrivalPairSTDP
+from examples.mnist_trace_stdp import LEARNING_RULES, PostTraceSTDP, validate_learning_rule
 from src.device import DEVICE
 
 try:
     from sklearn.datasets import fetch_openml
+    from examples import mnist_paper_readout_tuning as tuning
 except ImportError:
     print("This prototype requires scikit-learn:")
     print("  pip install scikit-learn")
@@ -51,6 +52,8 @@ CLASSES = (0, 1, 2, 3, 4, 5, 6, 7, 8, 9)
 TRAIN_PER_CLASS = 5000
 READOUT_PER_CLASS = 500
 TEST_PER_CLASS = 50
+# The original seed-42 test subset includes the former diagnosis rows.
+HISTORICAL_TEST_PER_CLASS = 50
 DOWNSAMPLE = 1
 IMAGE_SIDE = 28 // DOWNSAMPLE
 N_INPUT = IMAGE_SIDE * IMAGE_SIDE
@@ -61,7 +64,8 @@ N_INPUT = IMAGE_SIDE * IMAGE_SIDE
 N_CORTEX_EXC = 400
 N_CORTEX_INH = 400
 CORTEX_CONNECTIVITY = 0.0
-EXC_TO_INH_WEIGHT = 8.0
+# Calibrated to recruit the matched partner with half its synaptic resource.
+EXC_TO_INH_WEIGHT = 64.0
 INH_LATERAL_WEIGHT = 10.0
 INPUT_TO_CORTEX_DENSITY = 0.15
 INPUT_WEIGHT_BOOST = 4.0
@@ -75,10 +79,12 @@ ASSIGN_TOP_K = 20
 TEST_REPEATS = 2
 SPIKE_SCORE_WEIGHT = 0.7
 VOLTAGE_SCORE_WEIGHT = 0.3
+CENTER_TEMPLATE_VOLTAGE = True
 ENCODER_MAX_CURRENT = 25.0
 ENCODER_NOISE = 0.02
 
 STDP_SCALE = 0.2
+LEARNING_RULE = "pair_arrival"
 STDP_A_PLUS = 0.01
 STDP_A_MINUS = 0.0105
 
@@ -277,7 +283,12 @@ def load_reduced_mnist(
     train_per_class: int | None = None,
     test_per_class: int | None = None,
     seed: int = SEED,
+    *,
+    skip_test_per_class: int = 0,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Keep the original split for explicit replays. The CLI skips the used rows."""
+    if type(skip_test_per_class) is not int or skip_test_per_class < 0:
+        raise ValueError("Invalid historical test row count")
     classes = CLASSES if classes is None else classes
     train_per_class = TRAIN_PER_CLASS if train_per_class is None else train_per_class
     test_per_class = TEST_PER_CLASS if test_per_class is None else test_per_class
@@ -290,7 +301,6 @@ def load_reduced_mnist(
         parser="liac-arff",
         data_home=data_home,
     )
-    X = mnist.data.astype(np.float64) / 255.0
     y = mnist.target.astype(np.int64)
 
     rng = np.random.default_rng(seed)
@@ -304,21 +314,22 @@ def load_reduced_mnist(
         cls_test = canonical_test[y[canonical_test] == cls]
         rng.shuffle(cls_train)
         rng.shuffle(cls_test)
-        if len(cls_train) < train_per_class or len(cls_test) < test_per_class:
+        end = skip_test_per_class + test_per_class
+        if len(cls_train) < train_per_class or len(cls_test) < end:
             raise ValueError(
                 f"Class {cls} has only {len(cls_train)} canonical train and "
                 f"{len(cls_test)} canonical test samples"
             )
         train_idx.extend(cls_train[:train_per_class])
-        test_idx.extend(cls_test[:test_per_class])
+        test_idx.extend(cls_test[skip_test_per_class:end])
 
     train_idx = np.asarray(train_idx, dtype=np.int64)
     test_idx = np.asarray(test_idx, dtype=np.int64)
     rng.shuffle(train_idx)
     rng.shuffle(test_idx)
 
-    X_train_raw = X[train_idx]
-    X_test_raw = X[test_idx]
+    X_train_raw = np.asarray(mnist.data[train_idx], dtype=np.float64) / 255.0
+    X_test_raw = np.asarray(mnist.data[test_idx], dtype=np.float64) / 255.0
     target_l1 = l1_equalization_target(X_train_raw)
     X_train = downsample_images(X_train_raw, target_l1=target_l1)
     X_test = downsample_images(X_test_raw, target_l1=target_l1)
@@ -345,10 +356,18 @@ def _balanced_subset(
 
 # --- Simulation helpers -----------------------------------------------------
 
-def reset_brain_state(brain: Brain, rest_steps: int | None = None) -> None:
+def reset_brain_state(brain: Brain, rest_steps: int | None = None, *,
+                      arrival_rule: ArrivalPairSTDP | None = None) -> None:
     if rest_steps is None:
         rest_steps = REST_STEPS
-    quiet_steps(brain, rest_steps)
+    if arrival_rule is None:
+        quiet_steps(brain, rest_steps)
+    else:
+        if arrival_rule.brain is not brain or arrival_rule.last_step != brain.step_count:
+            raise ValueError("Arrival history does not match the current brain step")
+        for _ in range(rest_steps):
+            brain.step()
+            arrival_rule.step(learn=False)
     for region in brain.regions.values():
         n = region.n_neurons
         region.current[:n] = 0.0
@@ -399,10 +418,21 @@ def present_sample(
     *,
     collect_responses: bool = True,
     learning_rule: str = "pair",
+    arrival_rule: ArrivalPairSTDP | None = None,
     trace_tau: float = 20.0,
     trace_target: float = 0.2,
 ) -> tuple[np.ndarray, np.ndarray] | None:
+    """Present one stimulus. Legacy single-image callers use emission timing.
+
+    For arrival timing the training loop owns one ArrivalPairSTDP instance
+    and passes it through presentations and intervening reset_brain_state calls.
+    """
     validate_learning_rule(learning_rule, trace_tau, trace_target)
+    if arrival_rule is not None and (learning_rule != "pair_arrival"
+            or arrival_rule.brain is not brain or arrival_rule.last_step != brain.step_count):
+        raise ValueError("Arrival history does not match the brain, step or learning rule")
+    if learn and learning_rule == "pair_arrival" and arrival_rule is None:
+        raise ValueError("pair_arrival needs a shared ArrivalPairSTDP across images and rest")
     trace_rule = (PostTraceSTDP(brain, tau=trace_tau, target=trace_target)
                   if learn and learning_rule == "post_trace" else None)
     # The encoder still draws fresh noise at every step. Only the deterministic
@@ -419,7 +449,9 @@ def present_sample(
         brain.step()
         if collect_responses:
             voltage_sum += cortex.v[exc_idx]
-        if learn:
+        if arrival_rule is not None:
+            arrival_rule.step(learn=learn)
+        elif learn:
             if trace_rule is None:
                 apply_feedforward_stdp(brain)
             else:
@@ -458,14 +490,15 @@ class ReadoutResponses:
     voltages: np.ndarray
 
 
-def collect_readout_responses(brain: Brain, X: np.ndarray) -> ReadoutResponses:
+def collect_readout_responses(brain: Brain, X: np.ndarray, *, steps=None) -> ReadoutResponses:
+    steps = ASSIGN_PRESENT_STEPS if steps is None else steps
     exc_idx = excitatory_cortex_indices(brain).cpu().numpy()
     # Preserve integer spike counts for the original top-k tie ordering.
     spikes = np.empty((len(X), len(exc_idx)), dtype=np.int32)
     voltages = np.empty((len(X), len(exc_idx)), dtype=np.float32)
     reuse = can_reuse_inference(brain)
     for i, x in enumerate(X):
-        spikes[i], voltages[i] = present_inference_sample(brain, x, ASSIGN_PRESENT_STEPS)
+        spikes[i], voltages[i] = present_inference_sample(brain, x, steps)
         # Every transient will be reset before the next independent image.
         # Keep the historical rest schedule for all other protocols.
         if not reuse:
@@ -563,9 +596,16 @@ def build_response_templates(
     return _templates_from_responses(responses, y, classes)
 
 
-def _templates_from_responses(responses, y, classes):
+def _template_voltages(values, center=None):
+    """Remove the shared membrane potential before comparing directions."""
+    if center is None:
+        center = CENTER_TEMPLATE_VOLTAGE
+    return values - values.mean(axis=-1, keepdims=True) if center else values
+
+
+def _templates_from_responses(responses, y, classes, *, center=None):
     spike_arr = responses.spikes.astype(np.float32)
-    voltage_arr = responses.voltages
+    voltage_arr = _template_voltages(responses.voltages, center)
 
     spike_templates = np.zeros((len(classes), spike_arr.shape[1]), dtype=np.float32)
     voltage_templates = np.zeros((len(classes), voltage_arr.shape[1]), dtype=np.float32)
@@ -608,16 +648,19 @@ def predict_sample(
     return classify_response(counts, voltage_sum, spike_templates, voltage_templates, classes)
 
 
-def classify_response(counts, voltage_sum, spike_templates, voltage_templates, classes=None):
+def classify_response(counts, voltage_sum, spike_templates, voltage_templates, classes=None, *, center=None):
     """Apply the template decoder to already accumulated responses, without simulation."""
     classes = CLASSES if classes is None else classes
+    center = CENTER_TEMPLATE_VOLTAGE if center is None else center
     spike_query = counts / (np.linalg.norm(counts) + 1e-9)
+    voltage_sum = _template_voltages(voltage_sum, center)
     voltage_query = voltage_sum / (np.linalg.norm(voltage_sum) + 1e-9)
     scores = (
         SPIKE_SCORE_WEIGHT * (spike_templates @ spike_query)
         + VOLTAGE_SCORE_WEIGHT * (voltage_templates @ voltage_query)
     )
-    if scores.max() <= 0:
+    # Centered cosine scores can all be negative for a valid observation.
+    if not np.any(scores) or (not center and scores.max() <= 0):
         return -1, scores
     return int(classes[int(np.argmax(scores))]), scores
 
@@ -672,7 +715,15 @@ def train_unsupervised(
     train_present_steps: int = TRAIN_PRESENT_STEPS,
     seed: int = SEED,
     log_every: int = 50,
+    *,
+    learning_rule: str = LEARNING_RULE,
+    arrival_rule: ArrivalPairSTDP | None = None,
 ) -> float:
+    validate_learning_rule(learning_rule, 20., .2)
+    if learning_rule == "pair_arrival" and arrival_rule is None:
+        arrival_rule = ArrivalPairSTDP(brain)
+    if arrival_rule is not None and (learning_rule != "pair_arrival" or arrival_rule.brain is not brain):
+        raise ValueError("Arrival history requires the matching brain and pair_arrival")
     norm_target = compute_norm_target(brain)
     print(f"  Weight normalization target: {norm_target:.1f}")
 
@@ -682,10 +733,10 @@ def train_unsupervised(
         for j, idx in enumerate(order, start=1):
             present_sample(
                 brain, X_train[idx], train_present_steps, learn=True,
-                collect_responses=False,
+                collect_responses=False, learning_rule=learning_rule, arrival_rule=arrival_rule,
             )
             normalize_feedforward_weights(brain, norm_target)
-            reset_brain_state(brain)
+            reset_brain_state(brain, arrival_rule=arrival_rule)
             if log_every > 0 and (j % log_every == 0 or j == len(order)):
                 print(
                     f"  Epoch {epoch + 1}/{epochs}  "
@@ -727,11 +778,64 @@ def build_readout(
     return exc_idx, neuron_labels, spike_templates, voltage_templates
 
 
+def fit_ridge_readout(responses: ReadoutResponses, labels):
+    """Choose feature weights and penalty using labelled training rows only."""
+    labels = np.asarray(labels)
+    if labels.shape != (len(responses.spikes),) or not labels.size:
+        raise ValueError("Readout labels must align with response rows")
+    folds = tuning.fold_plan(labels, splits=min(5, int(np.unique(labels, return_counts=True)[1].min())))
+    grid = tuning.candidate_grid()
+    features = tuning.feature_matrix(responses.spikes, responses.voltages)
+    counts, _ = tuning.cross_validate(features, labels, folds, grid)
+    parameter = grid[tuning.select_candidates(counts, grid)["joint_cv"]]
+    return tuning.fit_state(features, labels, parameter), parameter
+
+
+def predict_ridge_readout(state, responses: ReadoutResponses):
+    return tuning.predict_state(state, tuning.feature_matrix(responses.spikes, responses.voltages))
+
+
+def template_predictions(readout, labels, queries, classes, *, center=None):
+    """Apply the template decoder to frozen independent responses."""
+    if TEST_REPEATS < 1:
+        raise ValueError("TEST_REPEATS must be positive")
+    if not np.array_equal(readout.exc_indices, queries.exc_indices):
+        raise ValueError("Template and query neuron indices differ")
+    templates = _templates_from_responses(readout, labels, classes, center=center)
+    predictions = []
+    for spike, voltage in zip(queries.spikes, queries.voltages):
+        counts = np.zeros_like(spike, dtype=np.float32)
+        voltage_sum = np.zeros_like(voltage)
+        for _ in range(TEST_REPEATS):
+            counts += spike
+            voltage_sum += voltage
+        predictions.append(classify_response(counts, voltage_sum, *templates, classes, center=center)[0])
+    return np.array(predictions)
+
+
+def cortical_spikes(brain):
+    """Cumulative spike counts, including rest, for checking actual recruitment."""
+    cortex = brain.regions["cortex"]
+    n = cortex.n_neurons
+    counts = cortex.total_spikes[:n]
+    return {kind.name.lower(): int(counts[cortex.neuron_type[:n] == kind.value].sum())
+            for kind in (NeuronType.EXCITATORY, NeuronType.INHIBITORY)}
+
+
 # --- Main -------------------------------------------------------------------
 
 def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--learning-rule", choices=LEARNING_RULES, default=LEARNING_RULE)
+    parser.add_argument("--exc-to-inh-weight", type=float, default=EXC_TO_INH_WEIGHT)
+    parser.add_argument("--decoder", choices=("ridge_cv", "template", "legacy_template"),
+                        default="ridge_cv", help="Fix the decoder before canonical test evaluation")
+    parser.add_argument("--test-cohort", choices=("reserved", "historical"), default="reserved",
+                        help="Skip the original 50 test rows per digit unless replaying the old benchmark")
+    args = parser.parse_args()
     print("=" * 68)
-    print("  MNIST BENCHMARK - Unsupervised STDP + Template Readout")
+    print(f"  MNIST BENCHMARK - {args.learning_rule}, E→I {args.exc_to_inh_weight}, {args.decoder}")
+    print(f"  Canonical test cohort: {args.test_cohort}")
     print(f"  (10-class, {N_INPUT}+{N_CORTEX_EXC}+{N_CORTEX_INH}, {TRAIN_PER_CLASS}/class, {TRAIN_PRESENT_STEPS}ms)")
     print("=" * 68)
 
@@ -740,6 +844,7 @@ def main() -> None:
         classes=CLASSES,
         train_per_class=TRAIN_PER_CLASS,
         test_per_class=TEST_PER_CLASS,
+        skip_test_per_class=HISTORICAL_TEST_PER_CLASS if args.test_cohort == "reserved" else 0,
     )
     elapsed = time.time() - t0
     print(f"\nLoaded reduced MNIST in {elapsed:.1f}s")
@@ -752,13 +857,17 @@ def main() -> None:
     print("\n" + "-" * 68)
     print("  Building brain")
     print("-" * 68)
-    brain = build_brain(seed=SEED)
+    brain = build_brain(seed=SEED, exc_to_inh_weight=args.exc_to_inh_weight)
     print(brain.summary())
 
     print("\n" + "-" * 68)
     print("  Unsupervised training")
     print("-" * 68)
-    train_unsupervised(brain, X_train)
+    train_unsupervised(brain, X_train, learning_rule=args.learning_rule)
+    activity = cortical_spikes(brain)
+    print(f"  Cortical spikes including rest: {activity}")
+    if not activity["inhibitory"]:
+        print("  WARNING: no inhibitory spikes during training")
 
     print("\n" + "-" * 68)
     print("  Building readout")
@@ -767,25 +876,33 @@ def main() -> None:
     # Use a balanced subset for readout to save time (labelling doesn't need all training data).
     X_readout, y_readout = build_readout_subset(X_train, y_train)
     print(f"  Using {len(X_readout)} samples for readout ({READOUT_PER_CLASS}/class)")
-    exc_idx, neuron_labels, spike_templates, voltage_templates = build_readout(brain, X_readout, y_readout)
-    labelled = neuron_labels >= 0
-    print(f"  Excitatory cortex neurons: {len(exc_idx)}")
-    print(f"  Labelled excitatory neurons: {int(np.sum(labelled))}/{len(exc_idx)}")
-    for cls, count in neuron_label_counts(neuron_labels).items():
-        print(f"    class {cls}: {count} neurons")
+    readout = collect_readout_responses(_inference_brain(brain), X_readout)
+    if args.decoder == "ridge_cv":
+        state, selected = fit_ridge_readout(readout, y_readout)
+        print(f"  Training-only CV selection: {selected}")
+    else:
+        _, labels = _labels_from_responses(readout, y_readout, CLASSES)
+        print(f"  Labelled excitatory neurons: {int(np.sum(labels >= 0))}/{len(labels)}")
     print(f"  Readout build time: {time.time() - t3:.1f}s")
 
     print("\n" + "-" * 68)
     print("  Evaluation")
     print("-" * 68)
     t4 = time.time()
-    acc, preds = evaluate(brain, X_test, y_test, spike_templates, voltage_templates)
+    queries = collect_readout_responses(_inference_brain(brain), X_test, steps=TEST_PRESENT_STEPS)
+    if args.decoder == "ridge_cv":
+        preds = predict_ridge_readout(state, queries)
+    else:
+        preds = template_predictions(readout, y_readout, queries, CLASSES,
+                                     center=args.decoder == "template")
+    acc = float(np.mean(preds == y_test))
     no_response = int(np.sum(preds < 0))
     cm = confusion_matrix(y_test, preds, labels=CLASSES)
     eval_time = time.time() - t4
 
     print(f"  Test accuracy:            {acc:.1%}")
-    print(f"  Samples with no response: {no_response}/{len(y_test)}")
+    print(f"  Abstentions: {no_response}/{len(y_test)}")
+    print(f"  Samples without spikes: {int((queries.spikes.sum(1) == 0).sum())}/{len(y_test)}")
     print("\n  Confusion matrix (rows=true, cols=predicted):")
     print("           " + "  ".join(f"{c:>5d}" for c in CLASSES))
     for i, cls in enumerate(CLASSES):
@@ -795,12 +912,6 @@ def main() -> None:
     total_time = time.time() - t0
     print(f"\n  Eval time: {eval_time:.1f}s | Total wall time: {total_time:.0f}s")
     print("\n" + "=" * 68)
-    if acc >= 0.50:
-        print("  OK: 10-class template accuracy meets the 50% check.")
-    elif acc >= 0.30:
-        print("  PARTIAL: above chance (10%) but not yet at target (>50%).")
-    else:
-        print("  FAIL: 10-class benchmark does not yet validate the protocol.")
     print("  Accuracy alone does not establish an STDP gain; use matched learning controls.")
     print("=" * 68)
 

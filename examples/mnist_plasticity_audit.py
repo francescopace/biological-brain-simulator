@@ -99,7 +99,7 @@ def main():
     study = json.loads((args.study / "summary.json").read_text())
     if not study["complete"] or args.seed not in study["signature"]["seeds"]:
         parser.error("Choose a completed source study and one of its seeds")
-    config = LearningConfig(**study["signature"]["config"])
+    config = LearningConfig.from_study(study["signature"]["config"])
     config.validate()
     if config.learning_rule != "pair":
         parser.error("Separate-arm audit supports only the pair learning rule")
@@ -117,7 +117,8 @@ def main():
         raise ValueError("Initial state differs from the completed study")
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config,
+                           excluded_ids=study["signature"].get("excluded_ids", []))
     del raw
     if data.manifest != study["dataset"]:
         raise ValueError("Source study dataset mismatch")

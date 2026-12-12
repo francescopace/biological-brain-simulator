@@ -102,7 +102,7 @@ def main():
     if args.output.exists() or args.samples < 1:
         parser.error("Use a new output file and a positive sample count")
     study = json.loads((args.study / "summary.json").read_text())
-    config = LearningConfig(**study["signature"]["config"])
+    config = LearningConfig.from_study(study["signature"]["config"])
     root = Path(__file__).resolve().parent.parent
     sources = [Path(__file__), root / "examples/mnist_benchmark.py",
                root / "examples/mnist_learning_check.py", root / "examples/mnist_optimization_check.py",
@@ -110,7 +110,7 @@ def main():
     hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    data = prepare_dataset(raw.data, raw.target, config, excluded_ids=study["signature"].get("excluded_ids", []))
     del raw
     if data.manifest != study["dataset"] or args.samples > len(data.train_X):
         raise ValueError("Study dataset or requested sample count mismatch")

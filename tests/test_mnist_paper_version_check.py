@@ -1,6 +1,7 @@
 import copy
 from dataclasses import asdict, replace
 import json
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -142,7 +143,7 @@ def test_worker_summary_checkpoints_caches_and_no_overwrite(tmp_path, monkeypatc
     plan = dict(seeds=[201], rows=[row], source_root=str(tmp_path), records={"201": []}, milestones=[10, 25, 50],
                 probe_ids=[71, 72], poisson_seed_offset=100000)
     study.atomic_json(folder/"plan.json", plan)
-    monkeypatch.setattr(study, "checked_plan", lambda p: plan)
+    monkeypatch.setattr(study, "checked_plan", lambda p, **kwargs: plan)
     def train_fixture(initial, images, records, *, seed, callback):
         models = {v: {a: study.variant_copy(initial, v) for a in study.ARMS} for v in study.VARIANTS}
         history = [dict(position=i, attempts=1) for i in range(50)]
@@ -157,11 +158,22 @@ def test_worker_summary_checkpoints_caches_and_no_overwrite(tmp_path, monkeypatc
     result = json.loads((folder/"summary.json").read_text())
     assert result["complete"] and result["source_unchanged"]
     assert len(result["results"][0]["checkpoints"]) == 6
+    for checkpoint in result["results"][0]["checkpoints"].values():
+        assert not Path(checkpoint["path"]).is_absolute()
+        assert (folder / checkpoint["path"]).is_dir()
     assert result["results"][0]["legacy_full_state_replay"]
     with pytest.raises(FileExistsError):
         study.run_seed(folder, 201)
     with pytest.raises(FileExistsError):
         study.summarize(folder)
+    moved = folder.rename(tmp_path/"moved")
+    before = study.directory_digest(moved)
+    study.summarize(moved, verify=True)
+    assert study.directory_digest(moved) == before
+    result["complete"] = False
+    study.atomic_json(moved/"summary.json", result)
+    with pytest.raises(ValueError, match="Archived summary differs"):
+        study.summarize(moved, verify=True)
 
 
 def test_checked_plan_rejects_a_changed_source_or_input(tmp_path, monkeypatch):
@@ -186,3 +198,26 @@ def test_checked_plan_rejects_a_changed_source_or_input(tmp_path, monkeypatch):
     (repo/"model.py").write_text("changed source")
     with pytest.raises(ValueError, match="Current source changed"):
         study.checked_plan(tmp_path)
+    assert study.checked_plan(tmp_path, archive=True) == plan
+    (snapshot/"model.py").write_text("changed snapshot")
+    with pytest.raises(ValueError, match="Source snapshot changed"):
+        study.checked_plan(tmp_path, archive=True)
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_relocated_inputs_still_verify_against_original_hashes(tmp_path, legacy):
+    root = tmp_path / "old" / "results"
+    output = root / "comparison"
+    data = root / "training" / "images.npz"
+    data.parent.mkdir(parents=True)
+    data.write_bytes(b"fixture")
+    name = str(data) if legacy else study.relative_path(data, output)
+    plan = dict(protocol_version=1, variants={k: list(v) for k, v in study.VARIANTS.items()}, training_images=50,
+                milestones=[10, 25, 50], probe_dynamics_version=2, probe_substeps=16, numpy=np.__version__,
+                source_sha256={}, input_files={name: study.sha256(data)})
+    study.atomic_json(output/"plan.json", plan)
+    moved = root.rename(tmp_path/"copied-archive")
+    assert study.checked_plan(moved/"comparison") == plan
+    (moved/"training"/"images.npz").write_bytes(b"changed")
+    with pytest.raises(ValueError, match="Input changed"):
+        study.checked_plan(moved/"comparison")

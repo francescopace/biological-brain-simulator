@@ -17,6 +17,7 @@ import time
 import numpy as np
 from sklearn.datasets import fetch_openml
 
+from examples.mnist_paper_paths import decoder_plan_paths, pilot_checkpoint, tuning_output
 from examples.mnist_paper_readout_tuning import (
     CONDITIONS, METHODS, checked_plan as check_tuning, feature_matrix, predict_state, sha256,
 )
@@ -32,7 +33,7 @@ INTERPRETATION = (
     "Fresh-row confirmation with frozen triplet-reference networks and already "
     "exported decoder coefficients. No refitting, selection, training or default "
     "changes. 1000 class-balanced canonical-training rows, excluding the source "
-    "lineage's 3800 used/reserved rows and the reconstructed historic 50000-row "
+    "lineage's used/reserved rows and the reconstructed historic 50000-row "
     "seed-42 training split. Exact pixel duplicates of exclusions and within the "
     "new cohort are removed. This does not certify exclusion of undocumented "
     "historical experiments. The canonical test split is not evaluated. All seeds "
@@ -154,6 +155,19 @@ def verify_legacy():
     return {str(path / name): sha256(path / name) for name in ("status.json", "working_tree.patch", "09_mnist_full.log")}, source
 
 
+def pilot_lineage(pilot_plan):
+    """Keep the original v1 exclusions and accept new studies without reserved IDs."""
+    data = pilot_plan["dataset"]
+    train, valid, readout = (set(data[key]) for key in ("train_ids", "validation_ids", "readout_ids"))
+    reserved = set(data.get("excluded_ids", []))
+    if (len(train) != 1000 or len(valid) != 800 or len(readout) != 100 or not readout <= train
+            or train & valid or reserved & (train | valid)):
+        raise ValueError("Invalid pilot split or reserved rows")
+    if pilot_plan["reference_config"].get("dynamics_version", 1) == 1 and len(reserved) != 2000:
+        raise ValueError("Historical v1 pilot requires its original 2000 reserved rows")
+    return sorted(train | valid | reserved)
+
+
 def make_plan(tuning_root, output):
     if output.exists():
         raise FileExistsError(output)
@@ -165,10 +179,11 @@ def make_plan(tuning_root, output):
     assert result["selection_sha256"] == sha256(tuning_root / "selection.json")
     pilot = Path(tuning["source_root"])
     pilot_plan = json.loads((pilot / "plan.json").read_text())
-    lineage = sorted(set().union(*(set(pilot_plan["dataset"][k]) for k in
-                                  ("train_ids", "validation_ids", "readout_ids", "excluded_ids"))))
-    assert len(lineage) == 3800
-    legacy_files, legacy_source = verify_legacy()
+    lineage = pilot_lineage(pilot_plan)
+    # V2 replays the same seed-42 split below using the snapshotted function.
+    # The additional historical log/source audit belongs to the v1 protocol.
+    legacy = pilot_plan["reference_config"].get("dynamics_version", 1) == 1
+    legacy_files, legacy_source = verify_legacy() if legacy else ({}, None)
     raw = fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff", data_home=str(REPO / ".sklearn_data"))
     labels = np.asarray(raw.target, dtype=np.int64)
     historical = legacy_training_ids(labels)
@@ -185,14 +200,15 @@ def make_plan(tuning_root, output):
         seed, condition = item["seed"], item["condition"]
         study = json.loads((pilot / f"seed_{seed}" / "summary.json").read_text())
         source = study["reference"][condition]
-        assert sha256(item["decoder_path"]) == item["decoder_sha256"]
-        files[str(Path(item["decoder_path"]).resolve())] = item["decoder_sha256"]
-        rows.append({"seed": seed, "condition": condition, "checkpoint": str(Path(source["checkpoint_path"]).resolve()),
+        decoder = tuning_output(item["decoder_path"], tuning_root)
+        assert sha256(decoder) == item["decoder_sha256"]
+        files[str(decoder)] = item["decoder_sha256"]
+        rows.append({"seed": seed, "condition": condition, "checkpoint": str(pilot_checkpoint(source["checkpoint_path"], pilot)),
             "checkpoint_sha256": source["checkpoint_sha256"], "state_sha256": source["state_sha256"],
             "checkpoint_metadata": {"plan_sha256": sha256(pilot / "plan.json"), "seed": seed,
                 "condition": condition, "completed_images": 0 if condition == "initial" else study["training"]["images"]},
             "source_cache": str(pilot / f"seed_{seed}" / f"{condition}-responses.npz"),
-            "decoder_path": str(Path(item["decoder_path"]).resolve()), "decoder_sha256": item["decoder_sha256"],
+            "decoder_path": str(decoder), "decoder_sha256": item["decoder_sha256"],
             "assignments": source["decoders"]["class_average"]["assignments"],
             "old_predictions": {m: item["methods"][m]["predictions"] for m in DECODERS[:-1]} |
                                {"class_average": source["decoders"]["class_average"]["predictions"]}})
@@ -206,23 +222,24 @@ def make_plan(tuning_root, output):
         target = output / "source_snapshot" / name
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes((REPO / name).read_bytes())
-    (output / "legacy_mnist_source.py").write_text(legacy_source)
+    if legacy:
+        (output / "legacy_mnist_source.py").write_text(legacy_source)
     plan = {"created_at": time.time(), "seeds": tuning["seeds"], "rows": rows, "methods": list(DECODERS),
         "input_files": files, "source_sha256": sources, "tuning_root": str(tuning_root),
         "tuning_plan_sha256": result["plan_sha256"], "selection_sha256": result["selection_sha256"],
-        "legacy_source_sha256": sha256(output / "legacy_mnist_source.py"),
+        "legacy_source_sha256": sha256(output / "legacy_mnist_source.py") if legacy else None,
         "images_sha256": sha256(snapshot), "raw_data_sha256": array_digest(images, y),
         "row_ids": ids, "labels": y.tolist(), "replay_ids": replay_ids, "selection_seed": 20260913,
         "lineage_excluded_ids": lineage, "historic_training_ids": historical, "excluded_ids": excluded,
         "eligible_rows_per_class_before_within_cohort_dedup": eligible,
         "per_class": 100, "chunk_size": 100, "poisson_seed_offset": 100000,
         "bootstrap_seed": 20260913, "bootstrap_repeats": 5000, "interpretation": INTERPRETATION}
-    atomic_json(output / "plan.json", plan)
+    atomic_json(output / "plan.json", decoder_plan_paths(plan, output, for_storage=True))
     print(f"PLANNED: 1000 new rows, {len(excluded)} excluded IDs; eligible by digit={eligible}", flush=True)
 
 
 def checked_plan(output):
-    plan = json.loads((output / "plan.json").read_text())
+    plan = decoder_plan_paths(json.loads((output / "plan.json").read_text()), output, for_storage=False)
     check_tuning(Path(plan["tuning_root"]))
     for name, digest in plan["source_sha256"].items():
         assert sha256(REPO / name) == digest == sha256(output / "source_snapshot" / name)
@@ -230,7 +247,8 @@ def checked_plan(output):
         assert sha256(path) == digest
     for row in plan["rows"]:
         assert directory_digest(row["checkpoint"]) == row["checkpoint_sha256"]
-    assert sha256(output / "legacy_mnist_source.py") == plan["legacy_source_sha256"]
+    if plan["legacy_source_sha256"] is not None:
+        assert sha256(output / "legacy_mnist_source.py") == plan["legacy_source_sha256"]
     assert sha256(output / "images.npz") == plan["images_sha256"]
     assert len(plan["row_ids"]) == len(set(plan["row_ids"])) == 1000
     assert not set(plan["row_ids"]) & set(plan["excluded_ids"])

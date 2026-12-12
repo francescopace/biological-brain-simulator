@@ -37,8 +37,10 @@ def additional_validation(raw_X, labels, original, *, per_class=80, seed=2026091
         raise ValueError("Dataset does not cover the canonical training split")
     train_ids, prior_ids = set(manifest["train_ids"]), set(manifest["validation_ids"])
     readout_ids = set(manifest["readout_ids"])
-    excluded = train_ids | prior_ids | readout_ids
-    if (train_ids & prior_ids or not readout_ids <= train_ids or not excluded
+    reserved = set(manifest.get("excluded_ids", []))
+    excluded = train_ids | prior_ids | readout_ids | reserved
+    if (train_ids & prior_ids or reserved & (train_ids | prior_ids)
+            or not readout_ids <= train_ids or not excluded
             or min(excluded) < 0 or max(excluded) >= boundary):
         raise ValueError("Invalid source study partitions")
     canonical_y = np.asarray(labels[:boundary], dtype=np.int64)
@@ -73,7 +75,7 @@ def selected_studies(paths):
         study = json.loads(source)
         if not study["complete"]:
             raise ValueError("Readout verification requires completed learning studies")
-        config = LearningConfig(**study["signature"]["config"])
+        config = LearningConfig.from_study(study["signature"]["config"])
         config.validate()
         signature = (asdict(config), study["dataset"])
         if expected is not None and signature != expected:
@@ -144,7 +146,7 @@ def main():
     if args.output.exists() or args.fresh_per_class < 1:
         parser.error("Use a new output directory and a positive fresh sample count")
     selected = selected_studies(args.studies)
-    config = LearningConfig(**selected[0][1]["signature"]["config"])
+    config = LearningConfig.from_study(selected[0][1]["signature"]["config"])
     root = Path(__file__).resolve().parent.parent
     sources = [*sorted((root / "examples").glob("mnist*.py")), root / "examples/_utils.py",
                root / "examples/training_checkpoint.py", *sorted((root / "src").glob("*.py"))]
@@ -152,7 +154,8 @@ def main():
     source_hashes = {name: hashlib.sha256(content).hexdigest() for name, content in source_bytes.items()}
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    original = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    original = prepare_dataset(raw.data, raw.target, config,
+                               excluded_ids=selected[0][1]["signature"].get("excluded_ids", []))
     if original.manifest != selected[0][1]["dataset"]:
         raise ValueError("Source data rows, values or fitted preprocessing changed")
     fresh = additional_validation(raw.data, raw.target, original, per_class=args.fresh_per_class,

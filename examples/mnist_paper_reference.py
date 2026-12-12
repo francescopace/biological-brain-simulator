@@ -362,12 +362,14 @@ def frozen_responses(network, images, row_ids, *, seed):
         for attempt in range(network.config.max_attempts):
             tape = poisson_tape(image, network.config, seed=np.random.SeedSequence([seed, int(row), attempt]), attempt=attempt)
             response, _, voltage = frozen.advance(tape)
-            frozen.rest()
             if response.sum() >= network.config.min_spikes:
                 spikes.append(response)
                 volts.append(voltage)
                 attempts.append(attempt + 1)
                 break
+            # Only a retry can observe this state. The next image resets it.
+            if attempt + 1 < network.config.max_attempts:
+                frozen.rest()
         else:
             raise RuntimeError(f"Input row {row} exhausted the frozen retry budget")
     assert network.state_digest() == before

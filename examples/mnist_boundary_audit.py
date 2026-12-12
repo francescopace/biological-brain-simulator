@@ -80,7 +80,7 @@ def main():
     if args.output.exists() or args.samples < 1:
         parser.error("Use a new output and positive sample count")
     study = json.loads((args.study / "summary.json").read_text())
-    config = LearningConfig(**study["signature"]["config"])
+    config = LearningConfig.from_study(study["signature"]["config"])
     config.validate()
     if config.learning_rule != "pair":
         parser.error("Timestamp-boundary audit supports only the pair learning rule")
@@ -93,7 +93,8 @@ def main():
     before = simulation_digest(brain)
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config)
+    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config,
+                           excluded_ids=study["signature"].get("excluded_ids", []))
     del raw
     assert data.manifest == study["dataset"]
     order = np.random.default_rng(101).permutation(len(data.train_X))[:args.samples]

@@ -1,6 +1,10 @@
 """
 MNIST diagnosis experiments for the unsupervised STDP benchmark.
 
+All sweeps select on a validation subset of the canonical training rows.
+The canonical test partition is reserved for the final benchmark. Only
+explicit checkpoint replays can request the historical test-based split.
+
 This script runs short, focused experiments that separate three likely
 failure modes behind the 64.6% plateau:
 
@@ -37,7 +41,7 @@ from src.persistence import load_brain, save_brain
 class ProtocolConfig:
     train_per_class: int = 100
     readout_per_class: int = 30
-    test_per_class: int = 20
+    test_per_class: int = 20  # Historical field name, validation rows in sweeps.
     train_present_steps: int = 100
     assign_present_steps: int = 50
     test_present_steps: int = 50
@@ -50,10 +54,23 @@ class ProtocolConfig:
     stdp_a_plus: float = 0.01
     stdp_a_minus: float = 0.0105
     inh_lateral_weight: float = 10.0
-    exc_to_inh_weight: float = 8.0
+    exc_to_inh_weight: float = mn.EXC_TO_INH_WEIGHT
     theta_plus: float = 0.10
     theta_leak: float = 0.005
     seed: int = mn.SEED
+    learning_rule: str = mn.LEARNING_RULE
+    center_template_voltage: bool = mn.CENTER_TEMPLATE_VOLTAGE
+    evaluation_split: str = "train_validation"
+
+    @classmethod
+    def from_reference(cls, values):
+        """Recover the original protocol of an explicitly requested replay."""
+        values = dict(values)
+        values.setdefault("evaluation_split", "canonical_test")
+        values.setdefault("exc_to_inh_weight", 8.0)
+        values.setdefault("learning_rule", "pair")
+        values.setdefault("center_template_voltage", False)
+        return cls(**values)
 
 
 FAST_BASE = ProtocolConfig()
@@ -73,6 +90,7 @@ def patched_benchmark_globals(config: ProtocolConfig):
         "TEST_REPEATS": config.test_repeats,
         "SPIKE_SCORE_WEIGHT": config.spike_score_weight,
         "VOLTAGE_SCORE_WEIGHT": config.voltage_score_weight,
+        "CENTER_TEMPLATE_VOLTAGE": config.center_template_voltage,
         "STDP_SCALE": config.stdp_scale,
         "STDP_A_PLUS": config.stdp_a_plus,
         "STDP_A_MINUS": config.stdp_a_minus,
@@ -92,6 +110,30 @@ def patched_benchmark_globals(config: ProtocolConfig):
 
 
 def load_dataset(config: ProtocolConfig):
+    """Build the same train-only, class-balanced split as the learning checks."""
+    if config.evaluation_split != "train_validation":
+        raise ValueError("Diagnosis sweeps require a training-only validation split")
+    # The learning checks import the optimization replay, which uses this module.
+    from examples.mnist_learning_check import LearningConfig, prepare_dataset
+
+    split = LearningConfig(
+        train_per_class=config.train_per_class,
+        readout_per_class=config.readout_per_class,
+        validation_per_class=config.test_per_class,
+        split_seed=config.seed,
+    )
+    raw = mn.fetch_openml(
+        "mnist_784", version=1, as_frame=False, parser="liac-arff",
+        data_home=str(Path(__file__).resolve().parent.parent / ".sklearn_data"),
+    )
+    data = prepare_dataset(raw.data, raw.target, split, classes=mn.CLASSES)
+    return data.train_X, data.train_y, data.validation_X, data.validation_y
+
+
+def load_reference_dataset(config: ProtocolConfig):
+    """Replay the split in a saved protocol, including pre-validation runs."""
+    if config.evaluation_split != "canonical_test":
+        return load_dataset(config)
     return mn.load_reduced_mnist(
         classes=mn.CLASSES,
         train_per_class=config.train_per_class,
@@ -134,9 +176,9 @@ def save_trained_brain(brain, label: str) -> Path:
 
 def train_protocol(config: ProtocolConfig, label: str):
     with patched_benchmark_globals(config):
-        X_train, y_train, X_test, y_test = load_dataset(config)
+        X_train, y_train, X_val, y_val = load_dataset(config)
         print(
-            f"  Dataset: train={len(X_train)} test={len(X_test)} "
+            f"  Dataset: train={len(X_train)} validation={len(X_val)} "
             f"train_steps={config.train_present_steps} rest={config.rest_steps}"
         )
         brain = mn.build_brain(seed=config.seed)
@@ -146,11 +188,12 @@ def train_protocol(config: ProtocolConfig, label: str):
             X_train,
             epochs=config.epochs,
             train_present_steps=config.train_present_steps,
+            learning_rule=config.learning_rule,
             seed=config.seed,
             log_every=max(25, len(X_train) // 5),
         )
         path = save_trained_brain(brain, label)
-        return path, X_train, y_train, X_test, y_test
+        return path, X_train, y_train, X_val, y_val
 
 
 def evaluate_protocol(
@@ -162,6 +205,8 @@ def evaluate_protocol(
     y_test: np.ndarray,
     label: str,
 ) -> dict[str, object]:
+    if config.evaluation_split != "train_validation":
+        raise ValueError("Diagnosis sweeps require a training-only validation split")
     with patched_benchmark_globals(config):
         brain = load_brain(brain_path)
         readout_start = time.time()
@@ -199,7 +244,7 @@ def evaluate_protocol(
             "exc_neurons": int(len(exc_idx)),
         }
     print(
-        f"  {label:24s} acc={acc:5.1%} no_resp={result['no_response']:3d} "
+        f"  {label:24s} validation_acc={acc:5.1%} no_resp={result['no_response']:3d} "
         f"entropy={result['label_entropy']:.3f} max_share={result['max_class_share']:.3f}"
     )
     print(f"    class_counts: {format_counts(result['class_counts'])}")
@@ -431,6 +476,7 @@ def main() -> None:
 
     payload: dict[str, object] = {
         "base_config": asdict(FAST_BASE),
+        "interpretation": "Selection on disjoint validation rows within the canonical MNIST training partition.",
         "elapsed_s": time.time() - start,
         "summaries": summaries,
     }

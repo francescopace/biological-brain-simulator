@@ -123,7 +123,9 @@ def summarize(root):
                 readout = mn.ReadoutResponses(cache["exc_indices"], cache["readout_spikes"], cache["readout_voltages"])
                 validation = mn.ReadoutResponses(cache["exc_indices"], cache["validation_spikes"], cache["validation_voltages"])
                 assert probe_decoders(readout, cache["readout_y"], validation, y,
-                                      LearningConfig(**config), tuple(range(10))) == row["decoders"]
+                                      LearningConfig.from_study(config), tuple(range(10)),
+                                      center=signature.get("center_template_voltage", False),
+                                      tune=signature.get("tune_readout", False)) == row["decoders"]
             for decoder in DECODERS:
                 score = row["decoders"][decoder]
                 assert len(score["predictions"]) == len(y)

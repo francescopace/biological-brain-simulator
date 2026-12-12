@@ -185,7 +185,8 @@ def make_plan(parent_root, output):
     pilot_root = Path(initial_rows[0]["checkpoint"]).parents[2]
     original = pilot.checked_plan(pilot_root)
     inference.require_legacy_protocol(pilot.ReferenceConfig.from_dict(original["reference_config"]))
-    source_study = json.loads(Path(original["studies"][str(parent["seeds"][0])]["path"]).read_text())
+    study = original["studies"][str(parent["seeds"][0])]
+    source_study = json.loads(pilot.artifact_path(study["path"], pilot_root).read_text())
     train, _, data = pilot.dataset(source_study)
     require(array_digest(train, data.train_y) == original["raw_train_sha256"], "Training pixels changed")
     files = {str(p): pilot.sha256(p) for p in (parent_root / "plan.json", parent_root / "summary.json",

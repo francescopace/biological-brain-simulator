@@ -8,6 +8,7 @@ end-of-step reset, and synapses still receive at most one event per neuron.
 from __future__ import annotations
 
 import math
+import os
 
 import numpy as np
 import torch
@@ -16,6 +17,10 @@ import torch
 METHODS = {"heun", "legacy_euler"}
 DEFAULT_MAX_STEP = 0.1
 CPU_HEUN_ENABLED = True
+_NATIVE_HEUN = None
+if os.environ.get("BRAIN_NATIVE_HEUN") == "1":
+    from .heun_native import load_kernel
+    _NATIVE_HEUN = load_kernel()
 
 
 def validate_integration(dt, method, max_step):
@@ -120,10 +125,17 @@ def _heun_cpu(v, u, current, a, b, steps, h):
 
     Stability bounds remain in the shared caller. No fused/fast-math operations
     are used; regression checks require bitwise agreement with the torch loop.
-    The inputs are read-only and outputs own their NumPy storage.
+    The inputs are read-only and outputs own their NumPy storage. The optional
+    prebuilt C kernel accepts contiguous float32 inputs with the same contract.
     """
-    v, u = v.numpy().copy(), u.numpy().copy()
+    v, u = v.numpy(), u.numpy()
     current, a, b = current.numpy(), a.numpy(), b.numpy()
+    if _NATIVE_HEUN is not None:
+        from .heun_native import native_step
+        outputs = native_step(_NATIVE_HEUN, (v, u, current, a, b), steps, h)
+        if outputs is not None:
+            return tuple(torch.from_numpy(x) for x in outputs)
+    v, u = v.copy(), u.copy()
     fired = v >= 30.0
     has_fired = bool(fired.any())
     v = np.minimum(v, 30.0)

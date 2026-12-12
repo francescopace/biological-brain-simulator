@@ -32,9 +32,11 @@ from examples.mnist_optimization_check import simulation_digest
 from examples.training_checkpoint import (
     array_digest, atomic_json, load_training_checkpoint, save_training_checkpoint,
 )
+from src import integration
 
 
 CONDITIONS = ("initial", "normalization_only", "stdp_normalized")
+EMISSION_CONTROL = "emission_normalized"
 DECODERS = ("template", "ridge_spikes", "ridge_spikes_voltage", "ridge_spikes_centered_voltage")
 
 
@@ -51,13 +53,18 @@ class LearningConfig:
     checkpoint_every: int = 100
     ridge_alpha: float = 1.0
     normalization_policy: str = "population_mean"
-    exc_to_inh_weight: float = 8.0
+    exc_to_inh_weight: float = mn.EXC_TO_INH_WEIGHT
     stdp_scale: float = 0.2
     input_density: float = 0.15
     input_weight_boost: float = 4.0
-    learning_rule: str = "pair"
+    learning_rule: str = mn.LEARNING_RULE
     trace_tau: float = 20.0
     trace_target: float = 0.2
+
+    @classmethod
+    def from_study(cls, values):
+        """Earlier studies predate the optional coupling and timing fields."""
+        return cls(**{"exc_to_inh_weight": 8., "learning_rule": "pair", **values})
 
     def validate(self):
         positive = (self.train_per_class, self.readout_per_class, self.validation_per_class,
@@ -198,8 +205,12 @@ def train_condition(brain, dataset, config, seed, condition, root, source_hashes
                     *, resume_from=None, stop_after=None):
     """Train or resume at a completed image boundary, preserving the initial norm target."""
     config.validate()
-    if condition not in CONDITIONS[1:]:
+    if condition not in (*CONDITIONS[1:], EMISSION_CONTROL):
         raise ValueError("Training requires a normalized control or STDP condition")
+    if condition == EMISSION_CONTROL and config.learning_rule != "pair_arrival":
+        raise ValueError("The emission comparison requires arrival-timed training")
+    rule = "pair" if condition == EMISSION_CONTROL else config.learning_rule
+    learn = condition != "normalization_only"
     protocol = training_protocol(dataset, config, seed, condition, source_hashes)
     initial_hash = simulation_digest(brain)
     if resume_from is None:
@@ -235,6 +246,9 @@ def train_condition(brain, dataset, config, seed, condition, root, source_hashes
         raise ValueError("Stop position precedes the resumed checkpoint")
     projection = brain.get_projection("input", "cortex")
     weights = projection.syn_weight[:projection.n_synapses]
+    arrival = None
+    if learn and rule == "pair_arrival":
+        arrival = mn.ArrivalPairSTDP(brain, state=progress.get("arrival_state"))
     timer = time.perf_counter()
     previous_elapsed = progress.get("training_wall_s", 0.0)
     order = None
@@ -244,15 +258,17 @@ def train_condition(brain, dataset, config, seed, condition, root, source_hashes
             order = np.random.default_rng(seed + epoch).permutation(len(dataset.train_X))
         before = weights.clone()
         mn.present_sample(brain, dataset.train_X[order[offset]], config.train_steps,
-                          learn=condition == "stdp_normalized", collect_responses=False,
-                          learning_rule=config.learning_rule, trace_tau=config.trace_tau,
+                          learn=learn, collect_responses=False, arrival_rule=arrival,
+                          learning_rule=rule, trace_tau=config.trace_tau,
                           trace_target=config.trace_target)
         after_stdp = weights.clone()
         mn.normalize_feedforward_weights(brain, progress["norm_target"])
         progress["weight_deltas"].append(weight_delta_metrics(before, after_stdp, weights))
-        mn.reset_brain_state(brain, rest_steps=config.rest_steps)
+        mn.reset_brain_state(brain, rest_steps=config.rest_steps, arrival_rule=arrival)
         progress["completed_samples"] = position + 1
         if (position + 1) % config.checkpoint_every == 0 or position + 1 == final:
+            if arrival is not None:
+                progress["arrival_state"] = arrival.state_dict()
             progress["training_wall_s"] = previous_elapsed + time.perf_counter() - timer
             destination = Path(root) / f"sample_{position + 1:08d}"
             save_training_checkpoint(brain, destination, progress)
@@ -267,16 +283,11 @@ def ridge_predictions(train_features, labels, validation_features, alpha):
     return model.predict(validation_features), model
 
 
-def probe_decoders(readout, y_readout, validation, y_validation, config, classes):
-    templates = mn._templates_from_responses(readout, y_readout, classes)
-    predictions = []
-    for spike, voltage in zip(validation.spikes, validation.voltages):
-        counts, voltage_sum = np.zeros_like(spike, dtype=np.float32), np.zeros_like(voltage)
-        for _ in range(mn.TEST_REPEATS):
-            counts += spike
-            voltage_sum += voltage
-        predictions.append(mn.classify_response(counts, voltage_sum, *templates, classes)[0])
-    all_predictions = {"template": np.array(predictions)}
+def probe_decoders(readout, y_readout, validation, y_validation, config, classes, *, tune=False, center=None):
+    all_predictions = {"template": mn.template_predictions(readout, y_readout, validation, classes, center=center)}
+    if tune:
+        state, selected = mn.fit_ridge_readout(readout, y_readout)
+        all_predictions["ridge_cv"] = mn.predict_ridge_readout(state, validation)
     for decoder, left, right in (
         ("ridge_spikes", readout.spikes, validation.spikes),
         ("ridge_spikes_voltage", np.concatenate((readout.spikes, readout.voltages), axis=1),
@@ -285,8 +296,11 @@ def probe_decoders(readout, y_readout, validation, y_validation, config, classes
          readout_features(validation, "voltage_centered")),
     ):
         all_predictions[decoder], _ = ridge_predictions(left, y_readout, right, config.ridge_alpha)
-    return {name: {"accuracy": float(np.mean(preds == y_validation)), "predictions": preds.tolist()}
-            for name, preds in all_predictions.items()}
+    results = {name: {"accuracy": float(np.mean(preds == y_validation)), "predictions": preds.tolist()}
+               for name, preds in all_predictions.items()}
+    if tune:
+        results["ridge_cv"]["selected"] = selected
+    return results
 
 
 def cached_responses(brain, dataset, config, path):
@@ -327,7 +341,10 @@ def cached_responses(brain, dataset, config, path):
 def comparison_summary(results, seeds):
     rows = {(r["seed"], r["condition"]): r for r in results}
     summary = {}
-    for decoder in DECODERS:
+    decoders = list(DECODERS)
+    if any("ridge_cv" in r["decoders"] for r in results):
+        decoders.append("ridge_cv")
+    for decoder in decoders:
         paired = []
         for seed in seeds:
             # Older studies have only the original three decoders.
@@ -340,10 +357,35 @@ def comparison_summary(results, seeds):
     return summary
 
 
+def timing_comparisons(results, seeds, labels):
+    """Keep the original spike-only primary metric and pair shared images."""
+    from examples.mnist_replication_summary import paired_effect
+
+    rows = {(r["seed"], r["condition"]): r for r in results}
+    comparisons = {}
+    for left, right in (("stdp_normalized", "normalization_only"),
+                        ("stdp_normalized", EMISSION_CONTROL),
+                        (EMISSION_CONTROL, "normalization_only")):
+        deltas = []
+        for seed in seeds:
+            a, b = rows[seed, left], rows[seed, right]
+            if a["initial_sha256"] != b["initial_sha256"]:
+                raise ValueError("Timing comparison requires identical initial networks")
+            correct = [np.asarray(r["decoders"]["ridge_spikes"]["predictions"]) == labels
+                       for r in (a, b)]
+            deltas.append(correct[0].astype(int) - correct[1].astype(int))
+        comparisons[f"{left}_minus_{right}"] = paired_effect(deltas, labels)
+    return {"decoder": "ridge_spikes", "paired_effects": comparisons}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--resume", action="store_true")
+    parser.add_argument("--compare-pair-timing", action="store_true",
+                        help="Also train an emission-timed pair control from the same initial state")
+    parser.add_argument("--tune-readout", action="store_true",
+                        help="Also fit a ridge decoder selected using training labels only")
     parser.add_argument("--seeds", nargs="+", type=int, default=[101, 102, 103])
     parser.add_argument("--exclude-rows", type=Path,
                         help="JSON list of canonical training row IDs excluded from both splits")
@@ -352,6 +394,10 @@ def main():
     args = parser.parse_args()
     config = LearningConfig(**{name: getattr(args, name) for name in LearningConfig.__dataclass_fields__})
     config.validate()
+    if args.compare_pair_timing and config.learning_rule != "pair_arrival":
+        parser.error("--compare-pair-timing requires --learning-rule pair_arrival")
+    if args.tune_readout and config.readout_per_class < 2:
+        parser.error("--tune-readout requires at least two labelled rows per class")
     excluded_ids = validate_excluded_ids(json.loads(args.exclude_rows.read_text())) if args.exclude_rows else []
     if len(set(args.seeds)) != len(args.seeds):
         parser.error("Seeds must be distinct")
@@ -361,12 +407,17 @@ def main():
     sources = [Path(__file__), root / "examples/training_checkpoint.py", root / "examples/mnist_benchmark.py",
                root / "examples/mnist_optimization_check.py", root / "examples/_utils.py",
                root / "examples/mnist_diagnosis.py", root / "examples/mnist_state_diagnosis.py",
-               root / "examples/mnist_trace_stdp.py",
-               root / "examples/mnist_readout_features.py",
-               *sorted((root / "src").glob("*.py"))]
+               root / "examples/mnist_trace_stdp.py", root / "examples/mnist_arrival_stdp.py",
+               root / "examples/mnist_paper_readout_tuning.py", root / "examples/mnist_replication_summary.py",
+               root / "examples/mnist_readout_features.py", root / "examples/mnist_paper_paths.py",
+               root / "examples/build_heun.py",
+               *sorted((root / "src").glob("*.py")), *sorted((root / "src").glob("*.c"))]
     source_bytes = {str(p.relative_to(root)): p.read_bytes() for p in sources}
     source_hashes = {name: hashlib.sha256(content).hexdigest() for name, content in source_bytes.items()}
     signature = {"config": asdict(config), "seeds": args.seeds, "source_sha256": source_hashes,
+                 "compare_pair_timing": args.compare_pair_timing, "tune_readout": args.tune_readout,
+                 "center_template_voltage": mn.CENTER_TEMPLATE_VOLTAGE,
+                 "device": str(mn.DEVICE), "native_heun": integration._NATIVE_HEUN is not None,
                  "torch": torch.__version__, "sklearn": sklearn.__version__, "numpy": np.__version__}
     if excluded_ids:
         signature["excluded_ids"] = excluded_ids
@@ -391,16 +442,21 @@ def main():
     print(f"LEARNING CHECK pid={os.getpid()} seeds={args.seeds}", flush=True)
     raw = mn.fetch_openml("mnist_784", version=1, as_frame=False, parser="liac-arff",
                          data_home=str(root / ".sklearn_data"))
-    data = prepare_dataset(raw.data, np.asarray(raw.target, dtype=np.int64), config,
-                           excluded_ids=excluded_ids)
+    data = prepare_dataset(raw.data, raw.target, config, excluded_ids=excluded_ids)
     del raw
     if "dataset" in payload and payload["dataset"] != data.manifest:
         raise ValueError("Cannot resume with changed dataset rows or values")
     payload["dataset"] = data.manifest
-    pixel_preds, _ = ridge_predictions(data.train_X[data.readout_indices], data.train_y[data.readout_indices],
-                                      data.validation_X, config.ridge_alpha)
+    labelled_x, labelled_y = data.train_X[data.readout_indices], data.train_y[data.readout_indices]
+    pixel_preds, _ = ridge_predictions(labelled_x, labelled_y, data.validation_X, config.ridge_alpha)
     payload["pixel_ridge_baseline"] = {"accuracy": float(np.mean(pixel_preds == data.validation_y)),
                                        "predictions": pixel_preds.tolist()}
+    prototypes = np.array([labelled_x[labelled_y == c].mean(0) for c in mn.CLASSES])
+    prototypes /= np.linalg.norm(prototypes, axis=1, keepdims=True) + 1e-9
+    # Dividing a query by its positive norm cannot change the argmax.
+    pixel_template = np.asarray(mn.CLASSES)[(data.validation_X @ prototypes.T).argmax(axis=1)]
+    payload["pixel_template_baseline"] = {"accuracy": float(np.mean(pixel_template == data.validation_y)),
+                                          "predictions": pixel_template.tolist()}
     atomic_json(args.output / "summary.json", payload)
     for seed in args.seeds:
         initial = mn.build_brain(seed=seed, exc_to_inh_weight=config.exc_to_inh_weight,
@@ -409,6 +465,8 @@ def main():
         initial_hash = simulation_digest(initial)
         # Alternate the two trained conditions to avoid a fixed timing order.
         conditions = CONDITIONS if seed % 2 else (CONDITIONS[0], CONDITIONS[2], CONDITIONS[1])
+        if args.compare_pair_timing:
+            conditions = (*conditions, EMISSION_CONTROL)
         for condition in conditions:
             if any(r["seed"] == seed and r["condition"] == condition for r in payload["results"]):
                 continue
@@ -435,7 +493,8 @@ def main():
                 "training_wall_s": 0.0 if progress is None else progress["training_wall_s"],
                 "condition_this_invocation_s": time.perf_counter() - start,
                 "decoders": probe_decoders(readout, data.train_y[data.readout_indices], validation,
-                                           data.validation_y, config, mn.CLASSES),
+                                           data.validation_y, config, mn.CLASSES, tune=args.tune_readout),
+                "training_cortical_spikes": mn.cortical_spikes(model),
                 "validation_silent_samples": int(np.sum(validation.spikes.sum(axis=1) == 0)),
                 "completed_samples": 0 if progress is None else progress["completed_samples"],
                 "feedforward_weights": weight_summary(model.get_projection("input", "cortex"),
@@ -443,6 +502,8 @@ def main():
             }
             if progress:
                 atomic_json(folder / "weight_deltas.json", progress["weight_deltas"])
+                if not result["training_cortical_spikes"]["inhibitory"]:
+                    print(f"WARNING: no inhibitory spikes in {condition}, seed {seed}", flush=True)
             atomic_json(folder / "result.json", result)
             payload["results"].append(result)
             payload["comparison"] = comparison_summary(payload["results"], args.seeds)
@@ -453,6 +514,8 @@ def main():
            or hashlib.sha256((args.output / "source_snapshot" / name).read_bytes()).hexdigest() != digest
            for name, digest in source_hashes.items()):
         raise RuntimeError("Learning-check source or snapshot changed during execution")
+    if args.compare_pair_timing:
+        payload["timing_comparison"] = timing_comparisons(payload["results"], args.seeds, data.validation_y)
     payload["source_unchanged"] = True
     payload["complete"] = True
     payload["finished_at"] = time.time()
