@@ -411,13 +411,17 @@ def evaluation_payload(result: IrisEvaluation) -> dict:
             "silent_samples": int(np.sum(result.spike_predictions < 0))}
 
 
-def main(*, output: Path | None = None, validation_only: bool = False):
+def main(*, output: Path | None = None, validation_only: bool = False, seed: int = SEED):
+    """Use one seed for the split, model, training order and reference classifier."""
+    if not 0 <= seed < 2**32 - 1:
+        raise ValueError("Both seed and seed + 1 must fit in an unsigned 32-bit integer")
     root = Path(__file__).resolve().parent.parent
     sources = [Path(__file__), root / "examples/_utils.py", root / "examples/training_checkpoint.py",
                *sorted((root / "src").glob("*.py"))]
     hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     config = {name: value for name, value in globals().items()
               if name.isupper() and not name.startswith("_") and isinstance(value, (int, float, str, bool))}
+    config["SEED"] = seed
     payload = {"complete": False, "pid": os.getpid(), "started_at": time.time(),
                "source_sha256": hashes, "config": config, "validation_only": validation_only,
                "torch": torch.__version__, "numpy": np.__version__, "sklearn": sklearn.__version__,
@@ -447,11 +451,11 @@ def main(*, output: Path | None = None, validation_only: bool = False):
     iris = load_iris()
     train_val_ids, test_ids = train_test_split(
         np.arange(len(iris.data)),
-        test_size=0.2, random_state=SEED, stratify=iris.target,
+        test_size=0.2, random_state=seed, stratify=iris.target,
     )
     train_ids, val_ids = train_test_split(
         train_val_ids,
-        test_size=0.2, random_state=SEED + 1, stratify=iris.target[train_val_ids],
+        test_size=0.2, random_state=seed + 1, stratify=iris.target[train_val_ids],
     )
     X_train_raw, X_val_raw, X_test_raw = (iris.data[ids] for ids in (train_ids, val_ids, test_ids))
     y_train, y_val, y_test = (iris.target[ids] for ids in (train_ids, val_ids, test_ids))
@@ -475,7 +479,7 @@ def main(*, output: Path | None = None, validation_only: bool = False):
     print(f"  Classes: {iris.target_names.tolist()}")
 
     # ── Sklearn baseline (so we have something to compare against) ──
-    baseline = LogisticRegression(max_iter=1000, random_state=SEED)
+    baseline = LogisticRegression(max_iter=1000, random_state=seed)
     baseline.fit(X_train, y_train)
     base_val_acc = baseline.score(X_val, y_val)
     print(f"\n  Sklearn LogisticRegression validation accuracy: {base_val_acc:.1%}")
@@ -484,7 +488,7 @@ def main(*, output: Path | None = None, validation_only: bool = False):
     print("\n" + "─" * 64)
     print("  Building synthetic brain")
     print("─" * 64)
-    brain = build_brain(seed=SEED)
+    brain = build_brain(seed=seed)
     print(brain.summary())
     checkpoint("initial", brain, {"completed_epochs": 0})
 
@@ -502,7 +506,7 @@ def main(*, output: Path | None = None, validation_only: bool = False):
     print("\n" + "─" * 64)
     print("  Training")
     print("─" * 64)
-    rng = np.random.default_rng(SEED)
+    rng = np.random.default_rng(seed)
     t0 = time.time()
 
     best_val_acc = -1.0
@@ -631,5 +635,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, help="New result/checkpoint directory; no CLI resume support")
     parser.add_argument("--validation-only", action="store_true", help="Do not score the test split")
+    parser.add_argument("--seed", type=int, default=SEED, help="Seed for data splitting, model and training order")
     args = parser.parse_args()
-    main(output=args.output, validation_only=args.validation_only)
+    main(output=args.output, validation_only=args.validation_only, seed=args.seed)

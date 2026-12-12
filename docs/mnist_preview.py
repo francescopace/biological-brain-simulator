@@ -25,11 +25,13 @@ def neuron_ids(rate):
     return selected
 
 
-def render(rate, early, late, output):
+def render(rate, early, late, output, continued=None):
     ids = neuron_ids(rate)
     snapshots = [(early, 1000), (early, 5000), (late, 10000), (late, 20000)]
-    fig = Figure(figsize=(14, 5.55), facecolor="#101722")
-    grid = fig.add_gridspec(4, 10, left=.134, right=.921, top=.874, bottom=.057,
+    if continued is not None:
+        snapshots.append((continued, 30000))
+    fig = Figure(figsize=(14, 5.55 * len(snapshots) / 4), facecolor="#101722")
+    grid = fig.add_gridspec(len(snapshots), 10, left=.134, right=.921, top=.874, bottom=.057,
                             wspace=.052, hspace=.06)
     fig.text(.028, .925, "Images seen", color="#b4c6da", size=13, va="center")
     for row, (root, count) in enumerate(snapshots):
@@ -57,5 +59,6 @@ if __name__ == "__main__":
     parser.add_argument("--rate", type=Path, default=Path("results/lif-power-slow"))
     parser.add_argument("--early", type=Path, default=Path("results/lif-curve"))
     parser.add_argument("--late", type=Path, default=Path("results/lif-20k"))
+    parser.add_argument("--continued", type=Path, help="Include the 30,000-image checkpoint")
     parser.add_argument("--output", type=Path, default=Path(__file__).with_name("mnist-weights.png"))
     render(**vars(parser.parse_args()))

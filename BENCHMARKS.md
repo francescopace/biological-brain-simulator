@@ -2,10 +2,12 @@
 
 ## MNIST results
 
-On 5,000 images previously unused in this study, the three conductance-LIF networks reached **87.33% mean accuracy** (95% interval 86.57% to 88.07%). They learned with power-law STDP on 20,000 training images. The results below isolate two effects.
+After [30,000 training images](#extending-training-to-30000-images), the three conductance-LIF networks reached **87.71% mean validation accuracy** (95% interval 86.93% to 88.45%). They used power-law STDP and 5,000 calibration labels. The same 5,000 evaluation images gave **87.33%** at 20,000 training images, when they were first used in this study.
 
+- **Smaller networks.** In a separate [5,000-image growth pilot](#starting-with-100-excitatory-neurons), fixed networks with 200 excitatory cells scored 81.33% versus 80.37% with 400. Starting with 100 and growing to 133–136 reached 79.10%. Guided initialization gained 2.23 percentage points over random weights but only 0.07 points over [grouping spikes from uniformly sampled images](#recruitment-controls-at-5000-images).
+- **Research direction.** I put larger runs of the coverage filter on hold. Each growing control replayed its seed's guided schedule, leaving open [whether activity helps determine when to grow](#when-should-the-network-grow).
 - **More training.** With the same 1,000 calibration labels and 1,000 validation images, mean accuracy rose from [63.97% at 1,000 training images](#learning-curve-through-5000-images) to [85.47% at 10,000](#extending-training-to-10000-images) and [86.80% at 20,000](#extending-training-to-20000-images).
-- **More calibration labels.** At 20,000 images, we froze the networks and assigned neurons to digits using either 1,000 or 5,000 labels from the same training history. All three networks improved on every evaluation cohort.
+- **More calibration labels.** At 20,000 images, I froze the networks and assigned neurons to digits using either 1,000 or 5,000 labels from the same training history. All three networks improved on every evaluation cohort. The table shows this comparison at 20,000 images.
 
 | Evaluation cohort | Images | 1,000 labels | 5,000 labels | Paired gain in percentage points (95% interval) |
 |---|---:|---:|---:|---:|
@@ -19,14 +21,7 @@ The [optional frozen CPU kernel](#extending-training-to-20000-images) reduced in
 
 ### Plan for 30,000 training images
 
-The next experiment will test whether 10,000 more training images can raise mean validation accuracy from **87.33% to 90%**. Reaching that target would require a gain of 2.67 percentage points.
-
-1. **Reserve the evaluation rows first.** The 20,000-image plan predates the latest 5,000-image evaluation. Extend the planner to verify the [holdout manifest](#checking-the-two-assignments-on-unused-images) against its parent and add those IDs to the exclusions before sampling. Exclude all 27,800 previously used rows and exact pixel duplicates. Draw 1,000 new training images per digit and verify 37,800 distinct IDs and pixel vectors across the study.
-2. **Change only training duration.** Resume the full states for seeds 301, 302 and 303. Keep 400 excitatory and 400 inhibitory cells, η = 0.001, the same retry rule and the current CPU backend. Save a checkpoint every 1,000 images. Evaluate at 25,000 and 30,000 images.
-3. **Keep the comparison paired.** Recompute neuron assignments at each evaluation checkpoint from the original 5,000 calibration images. Reuse the same 5,000 evaluation IDs and per-image Poisson seeds as at 20,000. These images now serve as repeated validation. Adapt the scoring code to load both sets of saved IDs before starting the run.
-4. **Report the endpoint.** Compare 30,000 against 20,000 on each network and report the mean paired change, a digit-stratified 95% bootstrap interval and 4 ↔ 9 errors. Treat 25,000 as an intermediate measurement. Track inactive neurons, retries and weight saturation to help explain any plateau.
-
-Keep the official test set separate until the training and calibration protocol is fixed. Report that evaluation separately from the validation curve. A larger network or a Metal backend would be a separate experiment.
+I tested whether 10,000 more images could raise mean accuracy from **87.33% to 90%** with the label budget and network size fixed. The primary comparison was the paired change from 20,000 to 30,000. I treated 25,000 as an intermediate measurement. The previously held-out 5,000 images became repeated validation. The [measured gain](#extending-training-to-30000-images) was 0.38 percentage points, with uncertainty spanning zero.
 
 ## Power-law STDP on conductance-LIF v2
 
@@ -80,7 +75,7 @@ python -m examples.mnist_power_normalization summarize --source results/lif-powe
   --output results/lif-power-normalized
 ```
 
-To check whether learning was too fast, we screened four lower rates using **training activity only**. After 250 training images with seed 301, 286 triplet neurons had fired at least once. Rates 0.002, 0.001, 0.0005 and 0.00025 recruited 250, 310, 328 and 347 neurons respectively. We chose the largest rate that recruited at least 90% as many cells as triplet, η = 0.001. The replay uses the original Poisson inputs and retry counts saved by the normalization experiment. It normalizes weights only at initialization.
+To check whether learning was too fast, I screened four lower rates using **training activity only**. After 250 training images with seed 301, 286 triplet neurons had fired at least once. Rates 0.002, 0.001, 0.0005 and 0.00025 recruited 250, 310, 328 and 347 neurons respectively. I chose the largest rate that recruited at least 90% as many cells as triplet, η = 0.001. The replay uses the original Poisson inputs and retry counts saved by the normalization experiment. It normalizes weights only at initialization.
 
 ```bash
 python -m examples.mnist_power_rate --source results/lif-power \
@@ -132,11 +127,11 @@ Digit accuracy for power-law ranged from 36.7% for 5 and 42.7% for 4 to 94.7% fo
 
 ### Learning curve through 5,000 images
 
-The three power-law networks at η = 0.001 continue directly from the states used for the 63.97% result above. We retain their weights, thresholds, traces and simulator time. The first 1,000 images used the matched retries from the original η = 0.01 experiment. For the next 4,000 images, each continued network requests a retry when it emits fewer than five excitatory spikes. We keep the training parameters unchanged, with no further weight normalization.
+The three power-law networks at η = 0.001 continue directly from the states used for the 63.97% result above. I retain their weights, thresholds, traces and simulator time. The first 1,000 images used the matched retries from the original η = 0.01 experiment. For the next 4,000 images, each continued network requests a retry when it emits fewer than five excitatory spikes. I keep the training parameters unchanged, with no further weight normalization.
 
 The extension uses 400 additional training images per digit, sampled with seed 20261216. All three networks see the same set in independently shuffled orders. Selection excludes the original 1,000 training rows, both validation cohorts (800 and 1,000 rows), exact pixel duplicates of those images and duplicates within the new block. The intermediate blocks follow the random order. Only the full 4,000-image extension is balanced by design.
 
-At each checkpoint we freeze a copy, recompute neuron assignments using the original 1,000 labelled examples and evaluate the same second validation cohort with the same per-row Poisson draws. The 4,000 new labels are used only for stratified sampling and split checks. The primary comparison is the paired change from 1,000 to 5,000 training images. Intermediate checkpoints describe the trajectory. The fixed-weight and triplet controls stop at 1,000.
+At each checkpoint I freeze a copy, recompute neuron assignments using the original 1,000 labelled examples and evaluate the same second validation cohort with the same per-row Poisson draws. The 4,000 new labels are used only for stratified sampling and split checks. The primary comparison is the paired change from 1,000 to 5,000 training images. Intermediate checkpoints describe the trajectory. The fixed-weight and triplet controls stop at 1,000.
 
 Run after the three-seed pilot, rate replay and frozen evaluation above, with the same backend. The training loop can also run in separate terminals, one per seed.
 
@@ -245,7 +240,7 @@ On the **reused confirmation cohort**, the three final scores were 85.2%, 86.1% 
 
 The new training block required 22, 18 and 18 retries. All 400 excitatory neurons in each network fired during the final 1,000 images. Across the three networks, the share of zero input weights rose from 45.25% to 68.70%. At the end, 969 of 940,800 input weights had reached the upper bound (0.10%).
 
-To rebuild the [README preview](README.md#mnist-preview), run `python docs/mnist_preview.py` from the repository root after completing these steps. For each digit, the figure selects the assigned neuron with the most spikes on that digit's calibration images at 1,000 examples in seed 301. It follows those same ten neurons through 20,000 examples. Each panel maps 784 incoming weights to a 28 × 28 grid on a common scale from 0 to 1.
+To render the first four rows of the [README preview](README.md#mnist-preview), run `python docs/mnist_preview.py` from the repository root after completing these steps. For each digit, the figure selects the assigned neuron with the most spikes on that digit's calibration images at 1,000 examples in seed 301. Each panel maps 784 incoming weights to a 28 × 28 grid on a common scale from 0 to 1.
 
 For a secondary check at 20,000, reuse the confirmation sample from the 10,000-image study. Reconstruct it from the **parent** plan and verify the original IDs before evaluation. No new label enters calibration. The following reproduces the comparison with the frozen kernel.
 
@@ -303,7 +298,7 @@ Assignments changed for 33, 33 and 36 of the 400 neurons in the three networks. 
 
 ### Checking the two assignments on unused images
 
-The two means with 5,000 labels fell on opposite sides of 87%, so we added a follow-up check. Before seeing its predictions we fixed a sample of 5,000 different images from the training partition (500 per digit, split seed 20261220). Sampling excludes all 22,800 rows already used by the power-law study and their pixel duplicates. This check uses the two previously saved assignments. Both share the same frozen response for each image and network.
+The two means with 5,000 labels fell on opposite sides of 87%, so I added a follow-up check. Before seeing any predictions for this check, I fixed a sample of 5,000 different images from the training partition (500 per digit, split seed 20261220). Sampling excludes all 22,800 rows already used by the power-law study and their pixel duplicates. This check uses the two previously saved assignments. Both share the same frozen response for each image and network.
 
 ```bash
 python -m examples.mnist_power_holdout --current results/lif-20k \
@@ -340,6 +335,165 @@ for budget, pred in zip(result["budgets"], result["predictions"]):
     correct = np.asarray(pred) == y
     print(budget, 100 * correct.mean(), paired_effect(correct, y)["conditional_image_bootstrap_95_pp"])
 ```
+
+### Extending training to 30,000 images
+
+Start from the [5,000-label comparison](#calibrating-the-frozen-models-with-5000-labels) and its [5,000-image evaluation](#checking-the-two-assignments-on-unused-images). The original 20,000-image plan predates both. The continuation planner checks their provenance and reconstructs the baseline predictions from stored spikes. It uses the original 1,000 calibration rows followed by the additional 4,000 in their saved order. At each evaluation the scorer assigns neurons again using responses from that checkpoint. The validation rows and per-image Poisson seeds stay fixed.
+
+The planner excludes all 27,800 previously used rows and their exact pixel duplicates before sampling 1,000 new training images per digit (split seed 20261221). An independent replay against the raw MNIST training partition confirmed that all 37,800 row IDs and pixel vectors are distinct. Seeds 301, 302 and 303 resume with the complete network state, 400 excitatory and 400 inhibitory cells, η = 0.001 and the same retry rule.
+
+Run with the same environment and compiled libraries used for the parent study. Training saves the full state every 1,000 images. Add `--resume` to an interrupted training command. To score one milestone while training continues, use `--completed 25000` or `--completed 30000` once all three checkpoints exist.
+
+```bash
+python -m examples.mnist_power_continue --first results/lif-curve \
+  --source results/lif-20k --labels results/lif-labels \
+  --holdout results/lif-labels/holdout --output results/lif-30k
+for seed in 301 302 303
+do
+  python -m examples.mnist_power_batch train --seed "$seed" --output results/lif-30k
+done
+python -m examples.mnist_power_fast score --output results/lif-30k --workers 3
+python -m examples.mnist_power_curve_report summarize --output results/lif-30k
+python docs/mnist_preview.py --continued results/lif-30k
+```
+
+The final command renders the same ten neurons at five stages, including the 30,000-image checkpoint. The maps show input weights. Classification uses only the spike counts.
+
+| Training images | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | 4 → 9 | 9 → 4 |
+|---|---:|---:|---:|---:|---:|---:|
+| 20,000 | 87.68% | 87.58% | 86.72% | 87.33% | 199 | 132 |
+| 25,000 | 87.52% | 87.30% | 87.34% | 87.39% | 182 | 148 |
+| 30,000 | 88.48% | 87.20% | 87.44% | **87.71%** | 158 | 156 |
+
+The primary gain was **0.38 percentage points** (paired 95% interval −0.03 to +0.77). Seed 301 gained 0.80 points, 302 lost 0.38 and 303 gained 0.72. The mean fell 2.29 points short of 90%. The intermediate change from 20,000 to 25,000 was +0.06 points (−0.32 to +0.43). Intervals use 5,000 digit-stratified image resamples, keeping all three networks together per image. They condition on the trained networks and calibration sample.
+
+Of the 15,000 decisions at 30,000 images, 496 corrected previous errors and 439 introduced new ones. Confusions between 4 and 9 fell from 331 to 314 out of 3,000 decisions on these digits. Accuracy on 4 rose from 81.20% to 83.93%, while accuracy on 9 fell from 79.93% to 78.33%. The weakest digit was 8, unchanged at 77.20%.
+
+Across the additional 10,000 training images the three networks required 7, 11 and 9 retries. Every excitatory neuron fired during each 1,000-image block. I checked this by comparing its last spike time at the checkpoint with the simulator time at the previous checkpoint. Of 940,800 input weights, 15,084 (1.60%) reached the upper bound by 30,000, up from 969 (0.10%) at 20,000. The fraction at zero rose from 68.70% to 73.47%.
+
+### Starting with 100 excitatory neurons
+
+Can a small network use its spike activity to decide when to grow? I started this pilot with 100 excitatory cells and 100 paired inhibitory cells. I extended the conductance-LIF v2 benchmark with an experimental recruitment rule. The [literature review](docs/mnist-recruitment-literature.md) compares it with earlier work on spike-triggered growth and initialization from examples. The Izhikevich simulator in `src/` has a separate growth controller. The results here concern LIF only.
+
+All five conditions start from scratch at η = 0.001. They use the [5,000-image split](#learning-curve-through-5000-images), the same image orders, the same per-attempt input draws and matching initial columns of weights and delays. Each network controls its own retries from image one. This matters because the earlier 80.23% run replayed another model's retries for its first 1,000 images. I trained a new fixed 400-pair control. The original 1,000 labels assign neurons to digits after training. The same 1,000 separate validation images are reused across three seeds.
+
+**Recruitment.** My rule counts presynaptic spikes on the first attempt for each image. It keeps the unit-length count vector if no excitatory cell fired or if every firing cell's input weights have cosine similarity below 0.60 with that vector. After each of the first four blocks of 1,000 images, the rule selects the candidate with the most neighbors at cosine similarity ≥ 0.65. It removes that group and repeats, stopping when fewer than three examples support the next group, 25 pairs have been added or the network reaches 200 pairs. The candidate buffer resets between blocks. Neither the decision nor the initialization uses digit labels.
+
+Each group supplies one new input column. I mix 35% of its mean pattern with 65% of a random column, matching their weight sums before mixing and clipping to the synaptic bound. A new cell starts with the median adaptive threshold of the existing population. Previously learned weights, traces, electrical state, delays and the simulator clock carry over. The random control follows the exact same birth schedule, thresholds and delays, using the random column alone. Comparing those two conditions isolates the effect of initializing from spike patterns under this schedule.
+
+**Results.** Guided recruitment added 33, 34 and 36 pairs for seeds 301, 302 and 303. All three added 25 after the first block. The subsequent additions were 2, 5, 1 for seed 301, 2, 7, 0 for seed 302 and 3, 5, 3 for seed 303. Each pair consists of one excitatory cell and one inhibitory cell.
+
+| Network | Final pairs | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | Mean sum of pairs over training attempts |
+|---|---:|---:|---:|---:|---:|---:|
+| Fixed 100 | 100 | 77.8% | 74.7% | 77.7% | 76.73% | 560,367 |
+| Spike-guided growth | 133–136 | 78.4% | 78.3% | 80.6% | **79.10%** | 668,420 |
+| Random growth | 133–136 | 78.1% | 76.4% | 76.1% | 76.87% | 689,545 |
+| Fixed 200 | 200 | 80.9% | 81.7% | 81.4% | **81.33%** | 1,067,933 |
+| Fixed 400 | 400 | 80.7% | 78.5% | 81.9% | 80.37% | 2,096,400 |
+
+![Validation accuracy and number of pairs simulated, with the input weights of the first ten recruited cells at birth and after training.](docs/mnist-growth.png)
+
+Fixed 200 scored **0.97 percentage points above fixed 400** on average (paired 95% interval −0.40 to +2.30). Two seeds improved and one declined. The result supports testing half the population on longer runs. Superiority and equivalence both remain open. Guided growth finished 1.27 points below fixed 400 (−2.87 to +0.30).
+
+The last column counts the E/I pairs present for each training attempt, including retries, then sums over attempts and averages over seeds. Relative to fixed 400, this count fell by 49.1% with fixed 200 and 68.1% with guided growth. The latter averaged 123.9 pairs over the 5,000 distinct inputs. The count excludes the cost of collecting and grouping patterns, initializing weights and allocating the temporary 400-column bank. It cannot establish a saving in runtime, peak memory or energy.
+
+Guided initialization gained **2.23 percentage points** over matched random growth (paired 95% interval +0.83 to +3.63). All three seeds improved. The difference was +2.37 points against fixed 100 (+1.10 to +3.70) and −2.23 points against fixed 200 (−3.60 to −0.83). The intervals resample validation images within digits, keeping the three decisions per image together. They account for image sampling conditional on these models and calibration data. The pilot has only three seeds and reuses validation images.
+
+All 103 recruited excitatory cells across the guided networks fired during validation, compared with 87 of 103 for random growth. Counting only the original cells' votes reduced guided accuracy to 75.67%. This diagnostic keeps the entire circuit active during inference. It measures the new cells' contribution to the vote, including the effects of competition during training and inference. Confusions between 4 and 9 fell from 154 with fixed 100 to 126 with guided growth across 600 decisions on these digits. Digit 4 remained the weakest at 60.0%.
+
+**Follow-up.** The first window retained 86.6% of inputs and accounted for 75 of 103 births across seeds. The [recruitment controls](#recruitment-controls-at-5000-images) test whether selecting poorly represented inputs helped beyond initialization from ordinary training examples.
+
+**Reproduction.** Start with the plan and data from `mnist_power_curve plan` and the same backend. The frozen CPU kernel is required for scoring. Complete the guided arm before its random control. Interrupted training can resume with `--resume` at a block boundary.
+
+```bash
+python -m examples.lif_frozen
+for seed in 301 302 303
+do
+  for arm in fixed100 fixed200 fixed400 guided random
+  do
+    python -m examples.mnist_growth --source results/lif-curve \
+      --output results/lif-growth --seed "$seed" --arm "$arm"
+    python -m examples.mnist_growth_score --source results/lif-curve \
+      --output results/lif-growth --seed "$seed" --arm "$arm"
+  done
+done
+python -m examples.mnist_growth_score --source results/lif-curve --output results/lif-growth
+python docs/mnist_growth_preview.py --root results/lif-growth
+```
+
+### Recruitment controls at 5,000 images
+
+The [literature review](docs/mnist-recruitment-literature.md) identified a simpler explanation for the gain over random weights. Initializing a neuron from ordinary MNIST examples might already help it learn. To test this, I varied the selection rule while keeping the original recruitment schedule.
+
+**Primary comparison.** For each seed and each block, I drew as many examples uniformly without replacement as the guided rule retained. I reconstructed their first-attempt spike counts from the original random seeds and grouped them in training order with the same cosine threshold and minimum support. The guided and uniform variants differ in which inputs are eligible for grouping. Before training the controls, I chose to pursue the coverage filter only if it gained at least one percentage point on average, improved all three seeds and had a positive lower bound on the paired 95% image interval. This was an exploratory decision rule on a reused validation cohort.
+
+**Other controls.** I used the same uniform draw for two more controls. In one, I grouped normalized raw pixel vectors. In the other, I used one raw training image per new pair in draw order. The latter adapts [Cachi et al.'s sample-based initialization](https://pmc.ncbi.nlm.nih.gov/articles/PMC7274752/) to a growing network and my 35% mixture. Only the choice of initial weights changes. Learning and classification always use spikes. All growing variants branch from the same 100-pair checkpoint after the first 1,000 training images, before the first birth. They share the guided birth counts, thresholds at birth, random columns and delays. Each network controls its own subsequent retries. The uniform controls have access to the guided schedule and pool sizes, so this experiment cannot establish the value of the schedule.
+
+I also trained fixed 134-pair networks and fixed networks matching each guided final size (133, 134, 136). Both started from the original random bank and saw all 5,000 images. I reused the same 134-pair network for seed 302 in both comparisons.
+
+**Decision.** The filter missed all three criteria. Compared with grouping spike counts from uniformly sampled inputs, guided selection corrected 197 mistakes and introduced 195 across 3,000 decisions on the same 1,000 images. The net gain was **0.07 percentage points** (paired 95% interval −1.23 to +1.40). The individual changes were −0.3, +1.4 and −0.9 points. I stopped testing the filter at this point. The data are too imprecise to conclude that the methods are equivalent.
+
+| Condition | Seed 301 | Seed 302 | Seed 303 | Mean accuracy | Guided minus control in points (95% interval) |
+|---|---:|---:|---:|---:|---:|
+| Guided spike groups | 78.4% | 78.3% | 80.6% | **79.10%** | — |
+| Uniform sample, spike groups | 78.7% | 76.9% | 81.5% | **79.03%** | +0.07 (−1.23 to +1.40) |
+| Uniform sample, pixel groups | 80.2% | 78.3% | 80.6% | 79.70% | −0.60 (−1.90 to +0.73) |
+| One random image per pair | 77.5% | 77.1% | 79.1% | 77.90% | +1.20 (−0.20 to +2.57) |
+| Random weights | 78.1% | 76.4% | 76.1% | 76.87% | +2.23 (+0.83 to +3.63) |
+| Fixed at 133, 134, 136 pairs | 80.3% | 78.1% | 79.5% | 79.30% | −0.20 (−1.63 to +1.27) |
+| Fixed at 134 pairs | 79.4% | 78.1% | 78.3% | 78.60% | +0.50 (−0.97 to +1.97) |
+
+![Mean validation accuracy and paired differences for the recruitment controls, with matched examples of input spike patterns selected at the first growth step.](docs/mnist-controls.png)
+
+**Initialization.** Uniform spike groups gained 2.17 points over random weights (+0.73 to +3.53). All 103 newborn excitatory cells responded during validation with each of the four example-based initializers, compared with 87 for random weights. Both grouping controls filled all 103 slots without falling back to individual inputs. Initializing from examples explains much of the observed gain under this schedule.
+
+Grouping pixels gained 0.67 points over grouping spikes from the same images (−0.53 to +1.97). Compared with using a single random image per pair, grouping pixels gained **1.80 points** (+0.47 to +3.10), with gains of 2.7, 1.2 and 1.5 points across seeds. Grouping changes both which examples contribute and how their values are averaged. These secondary comparisons are exploratory, with no adjustment for multiple comparisons.
+
+**Growth and cost.** Starting at the final size gave 79.30% versus 79.10% with guided growth. The guided networks averaged 403 retries versus 464 for the fixed networks. Summing the pairs present on each training attempt gave 668,420 versus 733,978 per seed, a reduction of 8.9%. This count excludes the work of selecting and grouping examples. Runtime and energy savings remain unmeasured.
+
+**What might explain the small difference?** After scoring, I compared the first 25 newborns per seed. I removed the shared random component from their input weights at birth, verified that no weights had clipped, and normalized each pattern to unit length. Within each seed, I matched guided and uniform prototypes one to one to maximize total cosine similarity. The median similarity was 0.963 and 50 of 75 matches reached 0.90. The plot shows the first ten guided prototypes for seed 301 and their matches. This diagnostic deliberately reorders the second row to find similar patterns. It cannot establish why the networks made particular decisions.
+
+**Reproduction.** Run after [the growth pilot](#starting-with-100-excitatory-neurons) using the same environment. Each uniform draw uses a permutation seeded with the network seed, the block's zero-based start and 912. If too few groups qualify, the code fills missing slots with single inputs from the draw and records the count. The original pilot files remain unchanged.
+
+```bash
+for seed in 301 302 303
+do
+  for arm in groups pixels single fixed134 matched
+  do
+    python -m examples.mnist_growth_controls --source results/lif-curve \
+      --pilot results/lif-growth --output results/lif-controls --seed "$seed" --arm "$arm"
+    python -m examples.mnist_growth_controls_score --source results/lif-curve \
+      --pilot results/lif-growth --output results/lif-controls --seed "$seed" --arm "$arm"
+  done
+done
+python -m examples.mnist_growth_controls_score --source results/lif-curve \
+  --pilot results/lif-growth --output results/lif-controls
+python docs/mnist_controls_preview.py --root results/lif-controls --pilot results/lif-growth
+```
+
+Add `--resume` to an interrupted training command. The report reloads the training states and spike caches, verifies the schedules and paired sample positions, and reconstructs the assignments and predictions. The paired intervals use 5,000 digit-stratified image resamples, keeping all three seeds together per image. They condition on these networks and calibration examples.
+
+### When should the network grow?
+
+**Proposed experiment, no results yet.** The [controls](#recruitment-controls-at-5000-images) varied how new cells were initialized. They kept the timing of births fixed. I plan to test whether a network benefits from adding cells when an unfamiliar pattern starts to recur. An isolated noisy image should rarely trigger growth.
+
+**Input stream.** Start with a subset of MNIST digits. Introduce the remaining digits at different points in different streams, interspersed with familiar digits. Add isolated distractors. In a control stream, keep the distractors but introduce no new digit classes. Hide digit labels and change points from the learning and growth rules. Pair runs by seed, image order and input spike draws.
+
+| Comparison | What it tests |
+|---|---|
+| Activity-dependent births vs. births scheduled before seeing the stream | The primary comparison tests timing. Start with the same population, allocate the same number of new pairs and give each successive pair identical starting weights, delays and thresholds across schedules. |
+| Fixed from the start at the final size | Tests whether providing all the capacity immediately works as well. These neurons have more time to learn. |
+| Fixed at the initial size | Measures how well the original population adapts through plasticity alone. |
+
+Use the same learning rule and label budget throughout. Set the birth quota and the rule for any unused slots in advance. Count any forced births separately from activity triggers. Check cumulative pairs across training attempts, including retries. Compare schedules at similar cumulative work and report actual runtime and peak memory including the growth controller.
+
+**Measurements on frozen checkpoints**
+
+- **Adaptation.** Compare mean accuracy on new digits at prespecified numbers of new examples seen since the change. Use a common balanced calibration set for the joint readout, separate from validation. Keep evaluation labels and responses out of the training stream.
+- **Retention.** Measure the change in old-digit accuracy on the same held-out images before and after the shift. Keep the original cells' assignments fixed for this check. Report accuracy with the recalibrated joint readout separately.
+- **Selectivity.** Record the delay to the first activity-triggered birth after recurring examples begin and the rate of such births in windows containing only familiar inputs and isolated distractors.
+
+**Decision.** Before running the comparison, specify a minimum useful gain in adaptation, an acceptable loss in retention, a maximum false trigger rate and a workload tolerance. Pursue adaptive timing only if it meets those criteria across new seeds and shift times. Use fresh validation images from the training partition and reserve the official test for a final protocol. The [literature review](docs/mnist-recruitment-literature.md#closest-precedents) explains which parts of the approach have precedents.
 
 ### Native runtime check
 
@@ -1213,6 +1367,25 @@ For exact hyperparameters, read the benchmark scripts:
 
 ## Iris classification
 
+### Iris results from 12 December 2026
+
+I trained three new [Izhikevich networks](examples/iris_benchmark.py) from scratch with supervised reward-modulated STDP. Each seed determines a new stratified split, network initialization and training order. Each run used 96 training flowers, 24 validation flowers and 30 test flowers. I fitted the feature ranges on the training rows alone and used the same 80 encoded inputs for the network and logistic regression.
+
+The network trained for 15 epochs. I selected the first epoch with the highest spike-only validation accuracy, froze that network and scored the test partition once. Silent outputs count as errors.
+
+| Seed | Selected epoch | Validation | Spike-only test | Logistic regression test |
+|---|---:|---:|---:|---:|
+| 301 | 14 | 24/24 | 29/30 (96.67%) | 29/30 (96.67%) |
+| 302 | 9 | 24/24 | 25/30 (83.33%) | 27/30 (90.00%) |
+| 303 | 11 | 23/24 | 28/30 (93.33%) | 30/30 (100.00%) |
+| **Mean accuracy** | | | **91.11%** | **95.56%** |
+
+Across the three splits the network classified 82 of 90 test presentations correctly, compared with 86 for logistic regression. Every presentation produced motor spikes. All 30 setosa presentations were correct. The network classified five versicolor examples as virginica and three virginica examples as versicolor.
+
+The 90 test presentations covered **74 distinct flowers**. Each split kept its own test rows separate, but the splits overlap. The range from 83.33% to 96.67% reflects changes in both the data split and training seed. I verified the split IDs, training-only normalization, validation selection and all test predictions from the recorded spike counts. See [commands and learning curves](docs/experiments.md#iris-and-grid-navigation).
+
+### Earlier Iris protocols
+
 Historical pre-fix result: **86.7%** final test accuracy, with a **90.0%** checkpoint selected using the test set. This number is retained for provenance, not as a valid held-out estimate.
 
 Research setup:
@@ -1255,6 +1428,27 @@ Interpretation notes:
 - No-response predictions count as wrong in the primary spike-only metric.
 
 ## Grid navigation
+
+### Grid results from 12 December 2026
+
+I trained three new [navigation policies](examples/grid_nav_benchmark.py) from scratch in the same 5 × 5 world. Each network uses 25 position neurons, four motor neurons and reward-modulated STDP. The goal is the bottom-right corner. Training rewards progress toward it and penalizes moving away or hitting a wall.
+
+I scored the policy every 50 episodes throughout the 500-episode run, using the same 40 sampled starts for that seed. Selection maximizes 100 times the fraction of routes completed using spikes alone minus the mean number of steps. I then evaluated the selected checkpoint from each of the 24 non-goal cells, with a limit of 20 moves. If the motor neurons are silent, the highest mean voltage determines the action. Any route requiring that fallback counts separately.
+
+| Seed | Selected episode | Spike-only successes | Successes with fallback | Mean steps, all routes | Shortest routes |
+|---|---:|---:|---:|---:|---:|
+| 301 | 450 | 19/24 | 5/24 | 4.958 | 17/24 |
+| 302 | 350 | 23/24 | 1/24 | 4.292 | 23/24 |
+| 303 | 200 | 24/24 | 0/24 | 4.500 | 20/24 |
+| **All runs** | | **66/72 (91.67%)** | **6/72 (8.33%)** | **4.583** | **60/72** |
+
+All 72 routes reached the goal. Replaying all 330 decisions from the selected checkpoints confirmed six silent steps. The shortest possible paths from the 24 starts sum to 100 moves per run, or 4.167 on average. The three seeds repeat the same grid, so these results cannot predict performance on a new layout.
+
+**Random policy comparison.** On a separate list of 100 sampled starts per seed, the trained policies completed 280 of 300 routes using spikes alone (93.33%). A random policy reached the goal in 82 of 300 attempts (27.33%) on the same starts. These lists contain repeated cells. I report this comparison separately from the exhaustive evaluation above.
+
+**Training stability.** Seed 303 completed all 40 selection routes using spikes at episode 200, but only 11 at episode 500. The selected policy and the last policy can behave quite differently. See [learning curves and reproduction commands](docs/experiments.md#iris-and-grid-navigation).
+
+### Earlier grid protocols
 
 Historical pre-fix result: **100.0%** success rate and **4.38** mean steps-to-goal. The old training loop replaced non-optimal actions with an environment-derived teacher action, and evaluation preferred a direct weight decoder; the result therefore did not measure autonomous spike-based reinforcement learning.
 
@@ -1539,18 +1733,18 @@ Target: 75-85% with 400 exc neurons at 200ms (paper: 87% at 350ms). Historical b
 These papers cover mechanisms represented in the current MNIST experiments:
 
 - **Zhuang et al., 2023** — [An unsupervised STDP-based spiking neural network inspired by biologically plausible learning rules and connections](https://www.sciencedirect.com/science/article/pii/S0893608023003301): combines adaptive synaptic filtering, adaptive threshold balancing, adaptive lateral inhibition, and temporal-batch STDP. The article reports **97.9% on MNIST** and **87.0% on CIFAR-10**. For this repository, the relevant design difference is the combination of adaptive inhibition, thresholding, filtering, and STDP rather than any single component.
-- **Wu et al., 2024** — [Inhibition SNN: unveiling the efficacy of various lateral inhibition learning in image pattern recognition](https://link.springer.com/article/10.1007/s42452-024-06332-z): shows that **inhibition architecture itself** matters, not just inhibition strength. Their simplified inhibition design reports **86% on MNIST** with an unsupervised `784-100` SNN.
+- **Xin Liu, 2024** — [Inhibition SNN](https://link.springer.com/article/10.1007/s42452-024-06332-z) compares separate inhibitory cells with lateral inhibition within the excitatory layer. Liu reports **86% on MNIST** with an unsupervised `784-100` SNN.
 - **Arefnadia et al., 2025** — [Unsupervised post-training learning in spiking neural networks](https://www.nature.com/articles/s41598-025-01749-x): argues that a trained SNN should not necessarily be frozen after the main STDP phase. They combine **triplet STDP** during training with **post-training STP** to improve recognition without changing long-term weights.
 - **Khan et al., 2025 review** — [Modulated spike-time dependent plasticity (STDP)-based learning for spiking neural network (SNN): A review](https://www.sciencedirect.com/science/article/abs/pii/S0925231224019416): emphasizes recurring practical bottlenecks in SNN classification, especially **threshold regulation, competition control, parameter optimization, and scalability**.
 - **Zhang et al., 2025** — [Biologically plausible unsupervised learning for self-organizing spiking neural networks with dendritic computation](https://www.sciencedirect.com/science/article/pii/S0925231225003790): combines a multi-compartment neuron model, adaptive self-organizing inhibition, and partially shared connections. The inhibition strategy groups neurons that encode similar features.
 
 ## Next research measurements
 
-The following measurements would test claims that classification accuracy alone cannot answer:
+The next growth experiment would [test the timing of births during continual learning](#when-should-the-network-grow). The accuracy and calibration studies below can proceed independently.
 
 ### Accuracy improvements
 
-- **Conductance-LIF v2** — [continue training to 30,000 images](#plan-for-30000-training-images) with the calibration budget held at 5,000 labels.
+- **Conductance-LIF v2** — Compare [fixed 200 and 400 pairs](#starting-with-100-excitatory-neurons) on a longer training run with the same calibration labels and a fresh evaluation cohort. Separately, the [30,000-image checkpoints](#extending-training-to-30000-images) allow a comparison of nested calibration sets of 5,000 and 10,000 labels.
 - **Izhikevich simulator** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
 
 ### Qualitative advantages over conventional ML
@@ -1560,9 +1754,9 @@ These tests compare online adaptation, retention, structural plasticity, and dam
 | Test | What it measures | Protocol sketch | What a positive result looks like |
 |------|-----------------|-----------------|-----------------------------------|
 | **Few-shot learning curves** | How quickly the network learns from limited data | Train on 1, 5, 10, 50 samples/class; compare accuracy vs a simple MLP baseline with the same data budget | SNN reaches usable accuracy with fewer samples than the MLP, suggesting local plasticity extracts more from each example |
-| **Catastrophic forgetting** | Whether sequential task learning destroys previous knowledge | Train on MNIST digits 0-4, then train on 5-9, then re-test on 0-4 | SNN retains significant accuracy on 0-4 after learning 5-9; MLP baseline drops to chance |
+| **Forgetting** | How much old-digit accuracy changes as new digits appear | Evaluate the same old digits with the original assignments before and after the change | Smaller losses at comparable new-digit accuracy and workload |
 | **Sleep / replay benefit** | Whether offline consolidation improves retention | Compare test accuracy with and without a silent replay phase between training blocks | Post-replay accuracy is measurably higher than without replay, validating the consolidation machinery |
-| **Growth vs fixed-size** | Whether neurogenesis and synaptogenesis improve learning | Run identical tasks with growth enabled vs disabled (fixed topology) | Growth-enabled networks reach higher accuracy or learn faster, justifying the structural plasticity overhead |
+| **Timing of growth** | Whether activity helps determine when to add cells | [Compare adaptive and preset births](#when-should-the-network-grow) with fixed populations as references | Faster adaptation at comparable cost, within the prespecified retention limit |
 | **Graceful degradation** | Whether the network tolerates damage better than conventional models | After training, randomly kill 5%, 10%, 20% of neurons; measure accuracy drop vs an MLP with the same fraction of weights zeroed | SNN degrades more gracefully (smaller accuracy drop per % of damage) |
 | **Temporal pattern recognition** | Whether native spike timing gives an advantage on time-domain tasks | Classify simple temporal patterns (e.g. spike sequences, rhythmic signals) where input order matters, not just content | SNN outperforms a rate-based MLP that receives the same inputs as static vectors |
 | **Online adaptation** | Whether the network adapts to distribution shift without retraining | Train on one distribution, then shift (e.g. rotated MNIST digits); measure how quickly accuracy recovers with continued exposure | SNN recovers accuracy through ongoing plasticity while a frozen MLP cannot adapt |

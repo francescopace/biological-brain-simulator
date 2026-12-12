@@ -110,31 +110,48 @@ def test_converted_training_input_keeps_noise_and_simulation_state(tiny):
     assert simulation_digest(original) == simulation_digest(tiny)
 
 
+@pytest.mark.parametrize("seed", [None, 301])
 @pytest.mark.parametrize("validation_only", [False, True])
-def test_main_records_original_split_and_selects_only_on_validation(tiny, monkeypatch, tmp_path, validation_only):
+def test_main_records_seeded_split_and_selects_only_on_validation(tiny, monkeypatch, tmp_path, validation_only, seed):
     monkeypatch.setattr(iris, "EPOCHS", 2)
-    monkeypatch.setattr(iris, "build_brain", lambda **kwargs: copy.deepcopy(tiny))
+    expected_seed = iris.SEED if seed is None else seed
+    built = []
+
+    def build_brain(*, seed):
+        built.append(seed)
+        return copy.deepcopy(tiny)
+
     calls = []
-    def train(brain, *args, **kwargs):
+    order = []
+
+    def train(brain, image, label, **kwargs):
+        order.append(label)
         brain.regions["motor"].theta[0] += 1.
         return -1
+
     def evaluate(brain, X, y):
         calls.append((len(y), float(brain.regions["motor"].theta[0])))
         predictions = y.copy() if len(calls) in (2, 4) else np.full(len(y), -1)
         return iris.IrisEvaluation(float(np.mean(predictions == y)), float(np.mean(predictions == y)),
                                     predictions, predictions.copy(), np.zeros((len(y), 3), dtype=int))
+    monkeypatch.setattr(iris, "build_brain", build_brain)
     monkeypatch.setattr(iris, "train_one_sample", train)
     monkeypatch.setattr(iris, "evaluate", evaluate)
     output = tmp_path / "recorded"
-    result = iris.main(output=output, validation_only=validation_only)
+    options = {} if seed is None else {"seed": seed}
+    result = iris.main(output=output, validation_only=validation_only, **options)
+    assert result["config"]["SEED"] == expected_seed
+    assert built == [expected_seed]
     assert result["complete"] and result["source_unchanged"]
     assert result["best_epoch"] == 1
     assert result["final_partition"] == ("validation" if validation_only else "test")
     assert calls == [(24, 0.), (24, 96.), (24, 192.), (24 if validation_only else 30, 96.)]
     raw = iris.load_iris()
     Xtv, Xt, ytv, yt = iris.train_test_split(raw.data, raw.target, test_size=.2,
-                                          random_state=iris.SEED, stratify=raw.target)
-    Xr, Xv, yr, yv = iris.train_test_split(Xtv, ytv, test_size=.2, random_state=iris.SEED + 1, stratify=ytv)
+                                          random_state=expected_seed, stratify=raw.target)
+    Xr, Xv, yr, yv = iris.train_test_split(Xtv, ytv, test_size=.2, random_state=expected_seed + 1, stratify=ytv)
+    rng = np.random.default_rng(expected_seed)
+    np.testing.assert_array_equal(order, np.concatenate([yr[rng.permutation(len(yr))] for _ in range(2)]))
     for key, expected in (("train_ids", Xr), ("validation_ids", Xv), ("test_ids", Xt)):
         np.testing.assert_array_equal(raw.data[result["dataset"][key]], expected)
     path = output / "checkpoints/selected"
@@ -173,3 +190,11 @@ def test_main_records_original_split_and_selects_only_on_validation(tiny, monkey
         assert saved["complete"] and saved["source_unchanged"] and saved["counts_and_predictions_equal"]
         assert saved["selected_epoch"] == 1
         assert directory_digest(output) == digest
+
+
+@pytest.mark.parametrize("seed", [-1, 2**32 - 1])
+def test_seed_range_accounts_for_validation_split(seed, tmp_path):
+    output = tmp_path / "study"
+    with pytest.raises(ValueError, match="seed"):
+        iris.main(output=output, seed=seed)
+    assert not output.exists()
