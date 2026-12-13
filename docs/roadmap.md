@@ -2,6 +2,8 @@
 
 13 December 2026
 
+**Follow-up.** I [improved all six MNIST networks on new validation images](spike-information.md#fresh-validation) by letting each neuron contribute to all ten digits. I also [restored motor responses on Iris](iris-recovery.md) by calibrating the weights and delays of the connections from the cortex.
+
 I completed all six experiments. **Weighting the votes improved all six fixed networks on the official MNIST test.** I reached 88.60% with 400 pairs and 85.84% with 200. On Iris, cortical spikes distinguished the species even when they failed to drive the motor neurons. I kept all MNIST comparisons through step 5 within the training partition. [Reproduction commands](experiments.md#iris-pathways-and-mnist-comparisons)
 
 | Step | Question | Status |
@@ -156,6 +158,6 @@ I kept all 10,000 official test rows in their original order and checked their d
 
 Each mean averages three separately trained networks. I used 5,000 bootstrap samples, resampling images within each digit and keeping all predictions for a given image together. The intervals describe uncertainty over images conditional on the fitted networks and calibration labels. They do not measure variation across new training runs.
 
-**My decision.** I will keep the 400-pair model and purity weighting as my reference. It fell 1.40 points short of my 90% target. With purity weighting, the smaller models made 827 more errors in total. Confusions between 4 and 9 alone accounted for 411 of that difference (1,038 versus 627). Before training larger networks I would check on validation images how often cells assigned to 4 also respond to 9 and vice versa. I will keep the official result fixed while developing changes.
+**My decision.** I kept the 400-pair model and purity weighting as my reference. It fell 1.40 points short of my 90% target. With purity weighting, the smaller models made 827 more errors in total. Confusions between 4 and 9 alone accounted for 411 of that difference (1,038 versus 627). I then [checked how often cells assigned to 4 also responded to 9](mnist-errors.md#why-4-and-9) on calibration images. I kept the official result fixed.
 
 [Reproduce the final comparison](experiments.md#final-mnist-comparison)

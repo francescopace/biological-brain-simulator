@@ -2,13 +2,24 @@
 
 [MNIST](#mnist-results) · [Iris](#compact-iris-classifiers) · [Grid navigation](#grid-navigation) · [Research plans](#next-research-measurements)
 
-I track the follow-up experiments, decision criteria and results in the [Iris and MNIST experiment log](docs/roadmap.md).
+I track the [original six experiments](docs/roadmap.md) and the [follow-up on spike timing and plasticity](docs/spike-information.md) separately.
 
 ## MNIST results
 
 I scored all six frozen conductance-LIF networks on the [10,000 official MNIST test images](docs/roadmap.md#6-official-mnist-test). With 30,000 training images, 5,000 calibration labels and purity weighting, I reached **88.60% with 400 pairs** and **85.84% with 200**. Halving the population cost 2.76 percentage points on average (paired 95% image interval for 200 minus 400, −3.10 to −2.39). The [training work count](docs/roadmap.md#4-training-200-pairs-on-30000-images) fell by 48.57%.
 
 With equal votes, those networks scored 88.03% and 84.64% respectively. Weighting helped all six networks. I selected the rule on validation before testing either population. The [full results](docs/roadmap.md#6-official-mnist-test) include every seed, paired differences, retry counts and the limits of the comparison.
+
+### Subsequent validation
+
+I let each neuron contribute evidence for all ten digits by fitting a multinomial naive Bayes classifier to its spike counts and those of the other excitatory neurons. I used the same six frozen networks and the same 5,000 calibration labels. I locked my choices before evaluating 5,000 new images from the training partition.
+
+| Network | Previous purity vote | All digits, counts | Paired gain in points (95% interval) | Separate logistic regression |
+|---|---:|---:|---:|---:|
+| 400 pairs | 87.74% | **89.59%** | +1.85 (+1.50 to +2.19) | 90.01% |
+| 200 pairs | 84.81% | **86.98%** | +2.17 (+1.77 to +2.57) | 88.03% |
+
+The new count rule improved all six networks. Splitting spikes into two time windows showed no clear advantage over counts alone. I report the separate logistic regression as a supervised comparison using square roots of the same spike counts. Its 400-pair mean exceeded 90% by one correct decision across three seeds. [Scores, intervals and controls](docs/spike-information.md#fresh-validation) · [Chart](docs/mnist-timing.png)
 
 ### Validation before the official test
 
@@ -1878,7 +1889,7 @@ I [trained the pathways separately](docs/roadmap.md#2-training-each-iris-pathway
 
 I also [enabled local STDP on sensory inputs to the cortex](docs/roadmap.md#3-learning-the-sensory-inputs-to-the-cortex). It changed nearly every input weight. The motor neurons still failed to fire. At epoch 15 the separate decoder improved from 134 to 139 correct predictions with all cortical neurons, but fell from 129 to 125 when I used only neurons connected to the output. I treat both comparisons as exploratory.
 
-My next step is to measure the current and voltage in the motor neurons without the teacher. I want to know whether the cortical spikes arrive close enough together to bring a motor neuron to threshold before I change the connections or add cells.
+I [measured motor current and voltage without the teacher](docs/iris-recovery.md#what-reached-the-motor-neurons). Current reached the motor neurons on every training trial. Median peak voltage stayed below −67 mV. With the direct path disabled and fixed sensory inputs, quadrupling the trained output weights classified 72/150 correctly. After supervised calibration of the cortical weights and delays, the motor neurons classified **111/150** correctly. The same weights with 9 ms delays gave 67/150. I chose the weight sum for the aligned delays. I would next tune the controls independently and test a local rule for learning delays. [Results and controls](docs/iris-recovery.md#test-results)
 
 ### MNIST growth and retention
 
@@ -1886,7 +1897,7 @@ I [tested when to add neurons as new digits appear](docs/roadmap.md#5-growing-as
 
 ### MNIST accuracy improvements
 
-- **Conductance-LIF v2** — I would first examine how often cells assigned to 4 also respond to 9 and vice versa. I would then compare nested calibration sets of 5,000 and 10,000 labels on the same [frozen networks](docs/roadmap.md#4-training-200-pairs-on-30000-images). I would select changes on training-partition validation images and keep the [official comparison](docs/roadmap.md#6-official-mnist-test) fixed.
+- **Conductance-LIF v2** — I found that [confusion between 4 and 9](docs/mnist-errors.md) explained only part of the gap. Many images elicited no spikes from neurons assigned to the correct digit. [Reducing redundancy and increasing plasticity](docs/mnist-refine.md) gave no clear accuracy gain. I would next repeat the [comparison of readouts](docs/spike-information.md#fresh-validation) with new training seeds, the same 5,000 calibration labels and the same decision rule. I would keep the [official comparison](docs/roadmap.md#6-official-mnist-test) fixed.
 - **Izhikevich simulator** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
 
 ### Qualitative advantages over conventional ML

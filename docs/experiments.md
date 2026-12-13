@@ -4,7 +4,8 @@
 
 | Goal | Start here |
 |---|---|
-| Reproduce the six [follow-up experiments](roadmap.md) | [Iris pathways and MNIST comparisons](#iris-pathways-and-mnist-comparisons) |
+| Reproduce the [spike timing and plasticity experiments](spike-information.md) | [Read spike timing and calibrate delays](#read-spike-timing-and-calibrate-delays) |
+| Reproduce the [previous six experiments](roadmap.md) | [Iris pathways and MNIST comparisons](#iris-pathways-and-mnist-comparisons) |
 | Learn how neurons and connections grow | [Simulator guide](simulator.md) |
 | Recognize digits from spike counts | [Conductance-based leaky integrate-and-fire (LIF) experiments](#mnist-with-spike-only-classification) |
 | Evaluate the main simulator on digits | [Izhikevich experiments](#mnist-with-the-main-izhikevich-simulator) |
@@ -355,6 +356,35 @@ python docs/mnist_vote_preview.py --votes results/lif-vote/summary.json \
 ```
 
 In `summary.json`, `models` groups predictions by population and voting rule. Each row of `predictions` follows the official image order for one seed. The last column of each confusion matrix counts abstentions. `smaller_minus_larger` gives the paired differences in percentage points for 200 minus 400 pairs. I report those alongside the [official scores](roadmap.md#6-official-mnist-test).
+
+## Read spike timing and calibrate delays
+
+The [MNIST error analysis](mnist-errors.md#reproduce-the-analysis) reads the saved spike counts. To reconstruct firing times, start from the same [200-pair](#continue-the-200-pair-networks) and [400-pair](../BENCHMARKS.md#extending-training-to-30000-images) networks. I used the original native LIF and frozen CPU libraries. The commands below require those checkpoints and their response files. The [official test](#final-mnist-comparison) is independent of this study.
+
+```bash
+export BRAIN_NATIVE_LIF=1 BRAIN_DEVICE=cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+python -m examples.mnist_timing_cache --compact results/lif-200 \
+  --reference results/lif-30k --output results/lif-timing --workers 4
+python -m examples.mnist_temporal_study screen --compact results/lif-200 \
+  --reference results/lif-30k --output results/lif-timing
+```
+
+The recorder checks calibration and validation counts and retries against the original files. The screen selects one temporal rule using repeated validation and writes `selection.json`. Complete the [specialization and plasticity comparison](mnist-refine.md) in `results/lif-refine` before locking the plan.
+
+```bash
+python -m examples.mnist_temporal_study lock --compact results/lif-200 \
+  --reference results/lif-30k --output results/lif-timing --refinement-root results/lif-refine
+python -m examples.mnist_temporal_study confirm --compact results/lif-200 \
+  --reference results/lif-30k --output results/lif-timing --refinement-root results/lif-refine --workers 6
+python docs/mnist_timing_preview.py --summary results/lif-timing/fresh/summary.json \
+  --output results/lif-timing/mnist-timing.png
+```
+
+I save the decisions in `plan.json` before simulation on new rows. In `fresh/summary.json`, `models` groups the scores by population. Each method includes the three prediction arrays in seed order. The `minus_*` entries give paired changes in percentage points. Repeating the commands checks the saved files against the same sources and model states.
+
+The [validation results](spike-information.md#fresh-validation) include the shuffled control and every seed. The [chart](mnist-timing.png) shows mean accuracy and the intervals over images.
+
+For Iris, use the [trained cortical pathways](#iris-training-with-selected-pathways) and follow the [delay calibration and evaluation commands](iris-recovery.md#reproduction). This experiment uses the Heun backend.
 
 ## Running the tests
 

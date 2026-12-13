@@ -4,7 +4,7 @@ I built this open-source Python simulator to study how networks of spiking neuro
 
 **When does adding neurons help a small network learn?** On [MNIST](#mnist-benchmarks), I reached **88.60%** on the official test with 400 pairs of neurons and **85.84%** with 200. On [Iris](#learning-from-rewards), I traced which connections helped the network identify **144 of 150** flowers.
 
-[Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md) · [Iris and MNIST progress](docs/roadmap.md)
+[Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md) · [Latest experiments](docs/spike-information.md)
 
 ## What is a spiking neural network?
 
@@ -30,6 +30,8 @@ Each pair contains one excitatory and one inhibitory neuron. [Giving more weight
 | 200 pairs | 84.64% | **85.84%** | +1.20 points |
 
 The larger networks fell 1.40 percentage points short of my 90% target. Halving the population cost 2.76 points. Nearly half the extra errors came from confusing **4 and 9**. [See the gains and confidence intervals](docs/mnist-votes.png).
+
+**New validation results.** I then let each neuron contribute evidence for all ten digits using the same 5,000 labels. On [5,000 new validation images](docs/spike-information.md#fresh-validation), accuracy rose from 87.74% to **89.59% with 400 pairs** and from 84.81% to **86.98% with 200**. I kept the networks fixed and left the official test scores above unchanged.
 
 I based these networks on [Diehl and Cook (2015)](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full). They reported **87.0% with 400 pairs** after three passes over 60,000 images and **82.9% with 100 pairs** after 40,000 examples. The [training budgets, calibration and averaging methods differ](docs/experiments.md#reading-the-benchmark-comparisons), so I treat those scores as context.
 
@@ -62,7 +64,9 @@ Sensory neurons can reach the output directly or through the cortex. When I [swi
 
 ![Without the direct path, the motor neurons stayed silent on all 150 test trials. A separate classifier read 134 species labels correctly from cortical spikes.](docs/iris-paths-trained.png)
 
-Without the direct path, the motor neurons stayed silent even when I [let the inputs to the cortex learn](docs/roadmap.md#3-learning-the-sensory-inputs-to-the-cortex). A separate classifier identified **134 of 150** flowers from cortical spikes at the selected checkpoints. The spikes carried information that the motor neurons failed to use.
+Without the direct path, the motor neurons stayed silent even when I [let the inputs to the cortex learn](docs/roadmap.md#3-learning-the-sensory-inputs-to-the-cortex). A separate classifier identified **134 of 150** flowers from cortical spikes at the selected checkpoints.
+
+I then [calibrated the strength and delay of the cortical connections](docs/iris-recovery.md) using the training labels. With fixed sensory inputs, motor spikes alone classified **111 of 150** flowers correctly. The same weights with a common delay gave 67 correct predictions. The direct path stayed off throughout.
 
 [Reproduce the Iris benchmark](docs/experiments.md#compact-iris-classifiers) · [Test the pathways](docs/experiments.md#iris-training-with-selected-pathways) · [Run grid navigation](docs/experiments.md#iris-and-grid-navigation)
 
