@@ -1,5 +1,7 @@
 # Benchmark Notes
 
+[MNIST](#mnist-results) · [Iris](#compact-iris-classifiers) · [Grid navigation](#grid-navigation) · [Research plans](#next-research-measurements)
+
 ## MNIST results
 
 After [30,000 training images](#extending-training-to-30000-images), the three conductance-LIF networks reached **87.71% mean validation accuracy** (95% interval 86.93% to 88.45%). They used power-law STDP and 5,000 calibration labels. The same 5,000 evaluation images gave **87.33%** at 20,000 training images, when they were first used in this study.
@@ -1367,6 +1369,138 @@ For exact hyperparameters, read the benchmark scripts:
 
 ## Iris classification
 
+### Compact Iris classifiers
+
+13 December 2026
+
+I classified **144 of 150 flowers (96.00%)** with 20 cortical neurons from the start and with a preset increase from 10 to 20 after seven epochs. Adaptive growth averaged **16.8 cortical neurons** and scored **95.33% (143/150)**. One flower separates these results. I see no clear advantage for adaptive growth here.
+
+I retrained all five networks and logistic regression on the [same five folds as the specialization study](#iris-specialization). I used 96 training, 24 validation and 30 test rows per fold. Each network also has 80 sensory and three motor neurons. With 20 cortical neurons, that makes **103 neurons in total**.
+
+I trained the connections to the motor neurons with reward-modulated spike-timing-dependent plasticity (R-STDP). I then compared the learned weights with a supervised calibration of the direct sensory connections. Both columns report **test results** from motor spikes alone.
+
+![Iris accuracy before and after supervised calibration, alongside training updates relative to the network that grows from 20 to 40 cortical cells.](docs/iris-compact.png)
+
+| Cortical neurons | Correct with learned weights | Correct after calibration | Silent after calibration | Neuron updates |
+|---|---:|---:|---:|---:|
+| Fixed 10 | 136/150 | 142/150 | 1 | 47,560,200 |
+| Adaptive 10–20 | 137/150 | 143/150 | 1 | 50,549,640 |
+| Preset 10 → 20 | 137/150 | **144/150** | 1 | 51,425,040 |
+| Fixed 20 | 140/150 | **144/150** | 0 | 52,653,600 |
+| Preset 20 → 40 | **142/150** | 140/150 | 0 | 62,122,280 |
+
+Logistic regression on the same encoded inputs scored **94.67% (142/150)**. The calibrated 10-cell network matched that score and the uncalibrated 20 → 40 reference with **23.4% fewer simulated neuron updates** than the reference. The 10 → 20 schedule used 17.2% fewer updates than the reference and 2.3% fewer than starting at 20. The fixed 20-cell model gave a spike response to every test flower.
+
+**What changed with growth?** With calibration, the three branches starting at 10 selected the same epochs in each fold (8, 8, 14, 10, 8). Adaptive growth changed just one of the fixed network's 150 decisions, correcting a versicolor error in fold 2 at a cost of 6.3% more updates. The preset schedule corrected that error and one more, a virginica in fold 4. In that fold, three ties triggered the addition of six cells. The resulting 16-cell network made the same test predictions as the 10-cell network. I see little evidence here for deciding how much to grow from ties.
+
+**Growth decision.** After seven epochs I presented 30 training flowers, ten per species, to a frozen copy of the 10-cell model. A flower counted toward a species pair when the strongest rival produced at least as many spikes as the correct class. I excluded silent trials. For each pair with at least two such flowers I added two cells per flower, up to 20 cortical neurons in total. I made this decision once and used the uniform initialization from the [previous experiment](#iris-specialization). The preset branch always added ten cells using the same probe and order of incoming cells.
+
+| Fold | Wrong winner | Tied with rival | Silent | Adaptive cortex |
+|---|---:|---:|---:|---:|
+| 0 | 0 | 1 | 0 | 10 |
+| 1 | 1 | 3 | 0 | 18 |
+| 2 | 6 | 0 | 1 | 20 |
+| 3 | 2 | 3 | 0 | 20 |
+| 4 | 0 | 3 | 1 | 16 |
+
+Only the versicolor and virginica pair triggered growth. The adaptive cortex averaged 16.8 cells after recruitment. I kept an unchanged 10-cell branch as a control. From a separate 20-cell starting point I trained a fixed network and repeated the previous reference experiment, which adds 20 cells using all 96 training flowers.
+
+**Readout.** I evaluated each trained network with its learned weights and with a supervised adjustment to its direct sensory-to-motor synapses. For each of the four measurements I divided the variation between species by the variation within species using only the 96 training flowers. I normalized the four ratios to average one. I then multiplied the outgoing motor weights of each measurement's 20 sensory neurons by its ratio, respecting the synaptic bounds. Petal length and width received the two largest weights in every fold. This leaves the cortical pathways unchanged. In both cases the motor neuron with the highest spike count wins. A silent response counts as an error.
+
+**Selection and test.** I fitted feature ranges and gains within each fold. For each readout I chose the earliest epoch with the best accuracy on 24 validation flowers among epochs 8–15. The difference between columns therefore includes the effect of selecting the epoch again. For the adaptive network, calibration and selection corrected nine test errors and introduced three. The scoring program saved all choices before evaluating any test fold. The five test folds cover 150 rows once per condition, with both copies of the repeated measurement in the same partition. The training sets overlap and I have studied Iris before. These results are exploratory.
+
+**Cost.** I counted active neurons at each simulation step during all 15 training epochs, including the probes used to decide or initialize growth. I charged each branch for its full shared training history. The calculation excludes validation, testing, feature calibration and the work of choosing and wiring new cells. The implementation allocates an 80-cell cortical template for matching branches. These counts measure simulated updates. I did not measure speed, energy or memory savings.
+
+#### Which connections drove the predictions?
+
+I froze the adaptive network at the epoch I selected for the calibrated model in each fold. At those same epochs I counted **116/120** correct validation responses with the learned weights and **120/120** after calibration. These are the 24 validation trials per fold that I used to select checkpoints. They cover **80 distinct dataset rows** because some flowers appear in multiple validation folds.
+
+![After training, blocking the cortical output cost one correct prediction. Blocking the direct sensory path silenced the motor neurons on every validation trial.](docs/iris-pathways.png)
+
+I temporarily set one group of connections to the motor neurons to zero, then restored the weights before the next check.
+
+- **All cortical outputs.** One prediction changed, in fold 3. The direct sensory path alone still classified 119/120 trials correctly.
+- **Direct sensory outputs.** The cortex still received sensory spikes, but the motor neurons never fired. All 120 trials counted as errors.
+- **Only the new cells' outputs.** In the four folds where the network grew, all 96 predictions stayed the same. The new cells could still affect other cortical neurons.
+
+This tells me which signals the trained classifier relied on. It leaves open whether the cortical spikes carry information about the species that the motor neurons failed to use.
+
+[Train and score the models](docs/experiments.md#compact-iris-classifiers) · [Rebuild the figures](docs/experiments.md#rebuild-the-iris-figures) · [Next Iris experiment](#can-the-cortex-learn-without-the-direct-path)
+
+### Iris specialization
+
+13 December 2026
+
+I tested whether a new neuron benefits from seeing a flower the network finds difficult. **Uniform sampling within each target species scored 94.67%**, tying logistic regression. Prioritizing difficult flowers scored **91.33%**. I kept the timing, number of cells, connectivity and training order identical across the three growing networks.
+
+| Classifier | Fold 0 | Fold 1 | Fold 2 | Fold 3 | Fold 4 | Test accuracy |
+|---|---:|---:|---:|---:|---:|---:|
+| Fixed 20 cortical neurons | 27 | 28 | 27 | 29 | 29 | 140/150 (93.33%) |
+| Grow to 40, original weights | 28 | 28 | 28 | 27 | 27 | 138/150 (92.00%) |
+| Grow to 40, uniform examples | 28 | 28 | 28 | 29 | 29 | **142/150 (94.67%)** |
+| Grow to 40, low-margin examples | 23 | 28 | 28 | 29 | 29 | 137/150 (91.33%) |
+| Logistic regression | 27 | 30 | 28 | 28 | 29 | 142/150 (94.67%) |
+
+Each fold column counts correct classifications out of 30. The networks also had 80 sensory and three motor neurons. All test flowers elicited motor spikes. All four networks classified every setosa correctly. The remaining errors were confusions between versicolor and virginica.
+
+![On validation flowers, uniform examples produced the strongest average preference for the target species. The same initialization classified 142 of 150 held-out rows correctly.](docs/iris-specialization.png)
+
+**How consistent was the result?** The low-margin rule lost five correct decisions on fold 0 and gained none on any fold. Two of those five losses were the duplicate measurements at rows 101 and 142. Counting the repeated measurement once gives 141/149 for uniform sampling and 137/149 for low margins. On fold 0, validation selected epoch 8 for low margins and epoch 10 for uniform sampling. The comparison includes that selection effect.
+
+Uniform sampling corrected four errors relative to the original weights and two relative to the fixed 20-cell model, with no new errors in either comparison. Compared with logistic regression it corrected five mistakes and introduced five. I carried uniform sampling into the [compact network comparison](#compact-iris-classifiers).
+
+**Did the neurons specialize?** I replayed validation from all 20 selected checkpoints and reproduced every motor spike count. For each eligible new cell I compared its mean spikes per 80 ms presentation on its target species and on its rival. With the original weights, 30 of 76 cells fired more for the target. With uniform examples, 63 did. With low-margin examples, 50 did. The corresponding mean differences were +0.008, +0.590 and +0.365 spikes. I used the same validation flowers for checkpoint selection, so this is a diagnostic of the selected models.
+
+**Matched training.** I trained a cortex of 20 neurons for seven epochs. I then copied the same state into four branches. One kept 20 cells. The other three added the same 20 cells with identical synapses and delays. The first kept its original random weights. For the other two I rearranged the sensory weights of each new cell that had a connection to a motor neuron. All four branches continued learning through reward-modulated STDP.
+
+**Choosing examples.** I presented all 96 training flowers without the teacher on a frozen copy. For each flower I subtracted the strongest rival's spike count from the correct motor neuron's count. I gave priority to low margins among non-silent responses. Each target had to be a species the new cell could reach through an existing motor connection. The uniform control drew a flower of the same target species without replacement. Both rules used the same rival species per cell and chose its closest example by Euclidean distance between sensory spike counts.
+
+For each sensory connection I subtracted the rival flower's spike count from the target flower's. I assigned the largest existing weights to the largest differences, preserving the previous weight order within ties. Each cell kept its exact set of incoming weights. This supervised initialization uses training labels. The class prediction still uses only motor spikes.
+
+Across five folds, 76 newly recruited cells had motor connections. Of the 76 low-margin examples, 30 had a stronger rival response, 31 tied and 15 had a stronger correct response. In 74 cases the target and rival were versicolor and virginica. I did not specify those species in the rule.
+
+**Evaluation.** I used five stratified test folds of 30 flowers. Each of the 150 rows appeared in test once per method. There are 149 distinct feature vectors. I chose split seed 501 to keep the duplicate measurements together in each partition. Within each fold I used 96 training rows and 24 validation rows, with feature ranges fitted only on training data. For each branch I selected the first highest validation score in epochs 8–15, then evaluated the saved model once on the test fold. Silence counted as an error. I refitted logistic regression on the same encoded training data in every fold.
+
+This pilot reuses the Iris dataset from earlier experiments. Its folds share training examples. I compare methods within this experiment because the earlier [growth study](#cortical-growth-on-iris) used different splits, growth schedules and selection windows.
+
+[Code](examples/iris_specialization.py) · [Reproduction and checkpoint checks](docs/experiments.md#iris-specialization)
+
+### Cortical growth on Iris
+
+13 December 2026
+
+I tested whether errors can tell a spiking classifier **when to add neurons**. On the same 90 test presentations, growing on a preset schedule gave **90.00%** accuracy and adjusting the timing from training errors gave **86.67%**. The adaptive rule corrected two mistakes and introduced five. With three overlapping splits, I see no evidence here for preferring this rule.
+
+| Classifier | Seed 404 | Seed 405 | Seed 406 | Mean test accuracy |
+|---|---:|---:|---:|---:|
+| Original direct readout | 27/30 | 26/30 | 28/30 | **90.00%** |
+| Fixed 20 cortical neurons | 26/30 | 27/30 | 25/30 | 86.67% |
+| Fixed 80 cortical neurons | 27/30 | 27/30 | 21/30 | 83.33% |
+| Preset growth | 28/30 | 27/30 | 26/30 | **90.00%** |
+| Adaptive growth | 26/30 | 27/30 | 25/30 | 86.67% |
+| Logistic regression on the same inputs | 28/30 | 28/30 | 27/30 | 92.22% |
+
+Preset growth tied the original model overall, correcting three mistakes and introducing three. Two of the five regressions with adaptive versus preset growth were silent responses on seed 404. On seed 405 both schedules made identical predictions. On seed 406 all five disagreements were between versicolor and virginica.
+
+![Both schedules grew from 20 to 80 cortical neurons. All six models selected on validation had 40 or 60 cortical neurons.](docs/iris-growth.png)
+
+**What changed.** In the original classifier only the direct sensory-to-motor pathway learns. The 80 cortical neurons have zero output weights. In all four experimental conditions I kept the direct pathway and enabled reward-modulated STDP on the cortical output too. I applied the same dopamine pulse to the selected class on both pathways. The 80 sensory and three motor neurons were present throughout.
+
+**Growth rule.** For each seed I drew one bank of 80 cortical cells and their connections. The two growing networks started with the same 20 cells and recruited the same three groups of 20 in order. Only active cells and connections entered the simulation. I kept existing state and weights at each addition. This tests a bounded recruitment rule, separate from the simulator's general growth controller.
+
+- **Preset.** I added cells after epochs 3, 7 and 11.
+- **Adaptive.** I allowed each addition to move one epoch earlier or later. I checked the first eight training flowers of each class on a frozen copy, without the teacher. The trigger required at least 12 responses out of 24 and at least two wrong responses. Silence counted separately. At the end of each window I added the cells even if the trigger had not fired.
+
+All three adaptive runs waited until the first deadline. Errors triggered the next two additions in each run. I verified that the small and both growing networks had identical saved states through epoch 3 for each seed. The validation-selected models all used fewer than 80 cortical neurons, so the last addition had no effect on their test results.
+
+**Did the new cells influence the decisions?** I reproduced the validation responses from all 15 selected checkpoints. On a copy of each growing network, I then set the direct motor output weights of the added cells to zero. This changed motor spike counts on 32 of 72 validation presentations for preset growth and 21 of 72 for adaptive growth. The predicted class changed on **six** and **one** respectively. This diagnostic leaves recurrent connections and all effects of earlier learning in place.
+
+**Computational cost.** For each epoch I multiplied the active cortical population by its training steps and summed over 15 epochs. I measured 34.65% fewer cortical neuron updates with preset growth and 33.53% fewer with adaptive growth compared with the fixed 80-cell cortex. This count excludes the sensory and motor regions, synaptic work and the adaptive probes. I still allocated the full template. Actual time, memory and energy savings remain unmeasured.
+
+**Evaluation.** I trained each model from scratch for 15 epochs on 96 flowers. I used the first highest spike-only score on 24 validation flowers to select a checkpoint and tested it once on 30 flowers. Silence on evaluation counts as an error. For each seed I held the split, training order and initial network bank constant. I fitted feature ranges on training data alone. Seeds 404, 405 and 406 keep both identical feature vectors (rows 101 and 142, zero-based) in training. Each model condition saw 72 distinct test flowers across its three runs.
+
+[Reproduce the 15 runs and verify the checkpoints](docs/experiments.md#cortical-growth-on-iris)
+
 ### Iris results from 12 December 2026
 
 I trained three new [Izhikevich networks](examples/iris_benchmark.py) from scratch with supervised reward-modulated STDP. Each seed determines a new stratified split, network initialization and training order. Each run used 96 training flowers, 24 validation flowers and 30 test flowers. I fitted the feature ranges on the training rows alone and used the same 80 encoded inputs for the network and logistic regression.
@@ -1383,6 +1517,8 @@ The network trained for 15 epochs. I selected the first epoch with the highest s
 Across the three splits the network classified 82 of 90 test presentations correctly, compared with 86 for logistic regression. Every presentation produced motor spikes. All 30 setosa presentations were correct. The network classified five versicolor examples as virginica and three virginica examples as versicolor.
 
 The 90 test presentations covered **74 distinct flowers**. Each split kept its own test rows separate, but the splits overlap. The range from 83.33% to 96.67% reflects changes in both the data split and training seed. I verified the split IDs, training-only normalization, validation selection and all test predictions from the recorded spike counts. See [commands and learning curves](docs/experiments.md#iris-and-grid-navigation).
+
+I later found that seeds 301 and 302 each put one of the two identical feature vectors in training and the other in test. For the [growth comparison](#cortical-growth-on-iris) I reran the original model on the same new splits as the four cortical variants.
 
 ### Earlier Iris protocols
 
@@ -1740,9 +1876,21 @@ These papers cover mechanisms represented in the current MNIST experiments:
 
 ## Next research measurements
 
-The next growth experiment would [test the timing of births during continual learning](#when-should-the-network-grow). The accuracy and calibration studies below can proceed independently.
+### Can the cortex learn without the direct path?
 
-### Accuracy improvements
+My next priority on Iris is to explain [why the motor neurons fell silent](#which-connections-drove-the-predictions). I plan to hold the cortex at **20 neurons**. This was the smallest fixed model I tested that reached 96% after calibration, and it produced a spike response on every test trial.
+
+1. **Can the cortical path drive the output on its own?** I will train three networks from scratch. One will use both paths, one only the direct path and one only the cortical path. Unused connections will stay off from the first example. All three will share the folds, initial weights on common connections, training order, teacher signal and 15-epoch budget. I will omit the extra calibration because it applies only to the direct path.
+2. **Do cortical spikes distinguish the species?** I will record cortical spike counts without the teacher and fit a separate logistic regression on the training counts. Accurate predictions from those counts alongside silent motor neurons would point me toward the connections to the output. This diagnostic gets its own score.
+3. **Does learning change what the cortex encodes?** In the current fixed network, R-STDP changes the connections to the motor neurons. The sensory connections into the cortex stay fixed. With only the cortical path active, I will compare fixed and plastic sensory inputs while keeping the output learning rule the same.
+
+I will select checkpoints on validation and compare accuracy, silent trials and paired errors on the same test rows. Silence counts as an error. I have already studied these folds, so the results will remain exploratory. Before revisiting growth, I want to see whether a fixed cortex can reliably drive the output and whether learning its inputs improves classification.
+
+### MNIST growth and retention
+
+On MNIST, I plan to [test when to add neurons as new digits appear](#when-should-the-network-grow). I will measure how quickly the network recognizes new digits and how much accuracy it retains on familiar ones.
+
+### MNIST accuracy improvements
 
 - **Conductance-LIF v2** — Compare [fixed 200 and 400 pairs](#starting-with-100-excitatory-neurons) on a longer training run with the same calibration labels and a fresh evaluation cohort. Separately, the [30,000-image checkpoints](#extending-training-to-30000-images) allow a comparison of nested calibration sets of 5,000 and 10,000 labels.
 - **Izhikevich simulator** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.

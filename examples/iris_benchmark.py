@@ -13,7 +13,8 @@ Architecture:
               → motor ──────────
 
 The input→motor shortcut is the readout learned by R-STDP.
-Cortex→motor weights are zero and frozen; this pathway provides no drive.
+By default the cortex→motor weights are zero and frozen. The optional
+--cortex arms train that projection alongside the input→motor readout.
 
 Training (supervised R-STDP with delayed teacher):
     1. Present sample (place-field encoded, 30 ms).
@@ -39,6 +40,7 @@ import hashlib
 import os
 import sys
 import time
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +51,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent))
 
 from examples._utils import confusion_matrix, quiet_steps
 from examples._utils import can_reuse_independent_inference, inference_brain, reset_independent_state
+from examples.iris_growth import CortexGrowth, MODES
 from examples.training_checkpoint import array_digest, atomic_json, save_training_checkpoint
 
 try:
@@ -88,6 +91,7 @@ ENCODER_NOISE = 0.1       # reduce per-step noise so cortex patterns are stable
 EPOCHS = 15
 REWARD_DECAY_EPOCH = 10   # halve reward in late training for stability
 SEED = 42
+CORTEX_MODE = "off"
 
 # Calibration for small-network dynamics: the brain's defaults assume
 # larger populations, so inter-region weights and input drive need a boost.
@@ -266,7 +270,8 @@ def _readout_proj(brain: Brain) -> 'Projection':
     return brain.get_projection("input", "motor")
 
 
-_READOUT_TARGET = Brain.projection_target("input", "motor")
+def _readouts(brain):
+    return [p for p in brain.projections if p.target_name == "motor" and p.plasticity_enabled]
 
 
 def _reinforce_motor(
@@ -276,11 +281,13 @@ def _reinforce_motor(
     positive: bool,
 ) -> None:
     """Restrict the full dopamine pulse to the selected class readout."""
-    with brain.reward_stdp.restrict_to_posts(_READOUT_TARGET, [motor_idx]):
-        if positive:
-            brain.reward(amount, target=_READOUT_TARGET)
-        else:
-            brain.punish(amount, target=_READOUT_TARGET)
+    with ExitStack() as restrictions:
+        for proj in _readouts(brain):
+            target = brain.projection_target(proj.source_name, proj.target_name)
+            restrictions.enter_context(brain.reward_stdp.restrict_to_posts(target, [motor_idx]))
+            pulse = brain.reward if positive else brain.punish
+            pulse(amount, target=target)
+        # All readouts receive the same pulse over the same simulation steps.
         quiet_steps(brain, 10)
 
 
@@ -292,7 +299,7 @@ def train_one_sample(
     punish_amount: float,
 ) -> int:
     """
-    Supervised R-STDP on the direct input→motor readout pathway.
+    Supervised R-STDP on each enabled motor readout.
 
     Input neurons fire early (place-field encoded, causal w.r.t. motor).
     A delayed teacher pulse drives motor[y] after input has fired, so STDP
@@ -319,14 +326,14 @@ def train_one_sample(
 
     pred = int(torch.argmax(natural_counts).item()) if natural_counts.max().item() > 0 else -1
 
-    # Selective credit: only reinforce input→motor[y] synapses
-    im = _readout_proj(brain)
+    # Selective credit for synapses onto motor[y].
     _reinforce_motor(brain, y, reward_amount, positive=True)
 
     # Actively weaken the strongest wrong readout so classes separate faster.
     wrong_pred = pred if pred >= 0 and pred != y else -1
     if wrong_pred >= 0:
-        im.syn_eligibility[:im.n_synapses] = 0.0
+        for proj in _readouts(brain):
+            proj.syn_eligibility[:proj.n_synapses] = 0.0
         for _ in range(TRAIN_PRESENT_STEPS):
             brain.stimulate("input", stimulus)
             brain.step()
@@ -334,6 +341,20 @@ def train_one_sample(
 
     reset_between_samples(brain)
     return pred
+
+
+def train_epoch(brain, X, y, order, epoch):
+    """Train in the supplied order, using a one-based epoch for reward decay."""
+    reward = REWARD_AMOUNT * (1.0 if epoch <= REWARD_DECAY_EPOCH else 0.5)
+    correct = responses = 0
+    for i in order:
+        pred = train_one_sample(brain, X[i], int(y[i]), reward_amount=reward,
+                                punish_amount=PUNISH_AMOUNT)
+        if pred == y[i]:
+            correct += 1
+        if pred >= 0:
+            responses += 1
+    return correct / len(order), responses / len(order)
 
 
 def test_one_sample(
@@ -411,17 +432,22 @@ def evaluation_payload(result: IrisEvaluation) -> dict:
             "silent_samples": int(np.sum(result.spike_predictions < 0))}
 
 
-def main(*, output: Path | None = None, validation_only: bool = False, seed: int = SEED):
+def main(*, output: Path | None = None, validation_only: bool = False, seed: int = SEED,
+         cortex: str = CORTEX_MODE):
     """Use one seed for the split, model, training order and reference classifier."""
     if not 0 <= seed < 2**32 - 1:
         raise ValueError("Both seed and seed + 1 must fit in an unsigned 32-bit integer")
+    if cortex not in MODES:
+        raise ValueError(f"Unknown cortex mode {cortex!r}")
     root = Path(__file__).resolve().parent.parent
     sources = [Path(__file__), root / "examples/_utils.py", root / "examples/training_checkpoint.py",
+               root / "examples/iris_growth.py",
                *sorted((root / "src").glob("*.py"))]
     hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     config = {name: value for name, value in globals().items()
               if name.isupper() and not name.startswith("_") and isinstance(value, (int, float, str, bool))}
     config["SEED"] = seed
+    config["CORTEX_MODE"] = cortex
     payload = {"complete": False, "pid": os.getpid(), "started_at": time.time(),
                "source_sha256": hashes, "config": config, "validation_only": validation_only,
                "torch": torch.__version__, "numpy": np.__version__, "sklearn": sklearn.__version__,
@@ -489,6 +515,9 @@ def main(*, output: Path | None = None, validation_only: bool = False, seed: int
     print("  Building synthetic brain")
     print("─" * 64)
     brain = build_brain(seed=seed)
+    growth = None
+    if cortex != "off":
+        growth = CortexGrowth(brain, cortex, initial_weight=READOUT_INIT_WEIGHT, stdp_scale=STDP_SCALE)
     print(brain.summary())
     checkpoint("initial", brain, {"completed_epochs": 0})
 
@@ -514,25 +543,14 @@ def main(*, output: Path | None = None, validation_only: bool = False, seed: int
     best_brain = None
 
     for epoch in range(EPOCHS):
+        if growth is not None:
+            growth.begin_epoch()
+            cortex_region = brain.regions["cortex"]
+            cortex_before = int(cortex_region.total_spikes.sum())
+            step_before = brain.step_count
         perm = rng.permutation(len(X_train))
-        pre_teacher_correct = 0
-        pre_teacher_responses = 0
-        reward_scale = 1.0 if epoch < REWARD_DECAY_EPOCH else 0.5
-        current_reward = REWARD_AMOUNT * reward_scale
-        for i in perm:
-            pred = train_one_sample(
-                brain,
-                X_train[i],
-                int(y_train[i]),
-                reward_amount=current_reward,
-                punish_amount=PUNISH_AMOUNT,
-            )
-            if pred == y_train[i]:
-                pre_teacher_correct += 1
-            if pred >= 0:
-                pre_teacher_responses += 1
-        pre_teacher_acc = pre_teacher_correct / len(X_train)
-        pre_teacher_response_rate = pre_teacher_responses / len(X_train)
+        pre_teacher_acc, pre_teacher_response_rate = train_epoch(
+            brain, X_train, y_train, perm, epoch + 1)
         validation = evaluate(brain, X_val, y_val)
         val_acc = validation.spike_accuracy
         if val_acc > best_val_acc:
@@ -543,6 +561,11 @@ def main(*, output: Path | None = None, validation_only: bool = False, seed: int
         payload["epochs"].append({"epoch": epoch + 1, "pre_teacher_accuracy": pre_teacher_acc,
                                   "pre_teacher_response_rate": pre_teacher_response_rate,
                                   "validation": evaluation_payload(validation), "elapsed_s": elapsed})
+        if growth is not None:
+            row = growth.after_epoch(epoch + 1, brain, X_train, y_train, evaluate)
+            row["spikes"] = int(cortex_region.total_spikes.sum()) - cortex_before
+            row["steps"] = brain.step_count - step_before
+            payload["epochs"][-1]["cortex"] = row
         payload.update(best_epoch=best_epoch, best_validation_accuracy=best_val_acc)
         checkpoint(f"epoch_{epoch + 1:03d}", brain,
                    {"completed_epochs": epoch + 1, "shuffle_rng_state": rng.bit_generator.state,
@@ -636,5 +659,7 @@ if __name__ == "__main__":
     parser.add_argument("--output", type=Path, help="New result/checkpoint directory; no CLI resume support")
     parser.add_argument("--validation-only", action="store_true", help="Do not score the test split")
     parser.add_argument("--seed", type=int, default=SEED, help="Seed for data splitting, model and training order")
+    parser.add_argument("--cortex", choices=MODES, default=CORTEX_MODE,
+                        help="Enable a fixed or growing cortical readout (default: off)")
     args = parser.parse_args()
-    main(output=args.output, validation_only=args.validation_only, seed=args.seed)
+    main(output=args.output, validation_only=args.validation_only, seed=args.seed, cortex=args.cortex)

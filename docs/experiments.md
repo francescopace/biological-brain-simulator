@@ -5,9 +5,13 @@
 | Goal | Start here |
 |---|---|
 | Learn how neurons and connections grow | [Simulator guide](simulator.md) |
-| Recognize digits from spike counts or reproduce the README | [Conductance-based leaky integrate-and-fire (LIF) experiments](#mnist-with-spike-only-classification) |
+| Recognize digits from spike counts | [Conductance-based leaky integrate-and-fire (LIF) experiments](#mnist-with-spike-only-classification) |
 | Evaluate the main simulator on digits | [Izhikevich experiments](#mnist-with-the-main-izhikevich-simulator) |
-| Classify flowers or train a navigation policy | [Iris and grid navigation](#iris-and-grid-navigation) |
+| Reproduce the Iris results in the README | [Compact Iris classifiers](#compact-iris-classifiers) |
+| Check which pathways drive the predictions | [Rebuild the Iris figures](#rebuild-the-iris-figures) |
+| Train a navigation policy or reproduce the earlier Iris runs | [Iris and grid navigation](#iris-and-grid-navigation) |
+| Test when to add cortical neurons | [Cortical growth on Iris](#cortical-growth-on-iris) |
+| Test what new cortical neurons learn | [Iris specialization](#iris-specialization) |
 | Verify the installation | [Tests and optional backends](#running-the-tests) |
 
 ## MNIST with spike-only classification
@@ -59,6 +63,8 @@ The [growth rule](../examples/lif_recruitment.py) runs outside the circuit. It c
 For classification, freeze the network and assign each responsive neuron to the digit that elicited its highest mean spike count on the labeled calibration images. On a new image, average the spike counts of the neurons assigned to each digit. The highest mean wins. The classifier abstains if all scores are zero.
 
 ### Reproduce the README figures
+
+For the flower classifier, see [Rebuild the Iris figures](#rebuild-the-iris-figures).
 
 To reproduce the [30,000-image preview](../README.md#mnist-preview), follow the [three-seed protocol](../BENCHMARKS.md#reproduction) through [20,000 training images](../BENCHMARKS.md#extending-training-to-20000-images), [compare calibration budgets](../BENCHMARKS.md#calibrating-the-frozen-models-with-5000-labels), [evaluate the held-out images](../BENCHMARKS.md#checking-the-two-assignments-on-unused-images) and [continue to 30,000](../BENCHMARKS.md#extending-training-to-30000-images). The single-seed example above is a smaller run.
 
@@ -156,18 +162,29 @@ The [timing audit](../BENCHMARKS.md#deterministic-spike-timing-and-refractory-au
 
 ### Iris and grid navigation
 
-I ran both benchmarks with reward-modulated STDP in the [Izhikevich simulator](simulator.md). Iris uses a teacher signal to reward the correct class. The grid agent chooses its own actions and receives feedback based on the change in distance to the goal. The conductance-LIF classifier and its MNIST growth rule are separate experiments.
+I ran both benchmarks with reward-modulated STDP in the [Izhikevich simulator](simulator.md). Iris uses a teacher signal to reward the correct class. The grid agent chooses its own actions and receives feedback based on the change in distance to the goal.
 
-![Spike-only Iris validation accuracy by epoch and grid success on selection starts by training episode. Rings identify the chosen models for seeds 301, 302 and 303.](reward-learning.png)
+#### CPU setup for Iris and grid navigation
 
-The curves show the scores I used to select checkpoints. For example, on Iris, seed 302 classified all 24 validation flowers correctly at epoch 9 and then recognized 25 of the 30 test flowers. The grid selection rule rewards success using spikes alone and penalizes long routes.
-
-Run the following commands from the repository root with a new output directory. Each training command starts a new network. The December runs used Python 3.14.7, NumPy 2.4.4, scikit-learn 1.8.0 and PyTorch 2.12.0. The optional native Heun kernel used here requires a C11 compiler on macOS or Linux.
+I used Python 3.14.7, NumPy 2.4.4, scikit-learn 1.8.0 and PyTorch 2.12.0. The optional native Heun kernel used here requires a C11 compiler on macOS or Linux.
 
 ```bash
 export BRAIN_DEVICE=cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
 python -m examples.build_heun
 export BRAIN_NATIVE_HEUN=1
+```
+
+For the Iris results in the README, go straight to [Compact Iris classifiers](#compact-iris-classifiers).
+
+#### Grid navigation and earlier Iris runs
+
+These curves and commands cover my [earlier Iris runs](../BENCHMARKS.md#iris-results-from-12-december-2026) and the grid benchmark.
+
+![Spike-only Iris validation accuracy by epoch and grid success on selection starts by training episode. Rings identify the chosen models for seeds 301, 302 and 303.](reward-learning.png)
+
+The curves show the scores I used to select checkpoints. For example, on Iris, seed 302 classified all 24 validation flowers correctly at epoch 9 and then recognized 25 of the 30 test flowers. The grid selection rule rewards success using spikes alone and penalizes long routes.
+
+```bash
 out=results/iris-grid
 for seed in 301 302 303
 do
@@ -180,10 +197,86 @@ python -m examples.grid_replication_summary --verify-defaults \
 python docs/reward_preview.py --root "$out"
 ```
 
-- **[Iris](../BENCHMARKS.md#iris-classification)** — Each seed changes the stratified split, initial network and training order. In each run's `summary.json`, check `best_epoch` and compare `final.spike_accuracy` with `baseline_final_accuracy` on the same test flowers. The optional `--validation-only` flag reserves test scoring for a later step.
+- **[Iris](../BENCHMARKS.md#iris-results-from-12-december-2026)** — Each seed changes the stratified split, initial network and training order. In each run's `summary.json`, check `best_epoch` and compare `final.spike_accuracy` with `baseline_final_accuracy` on the same test flowers. The optional `--validation-only` flag reserves test scoring for a later step.
 - **[Grid navigation](../BENCHMARKS.md#grid-navigation)** — Each seed changes training and the sampled starts. Read `exhaustive_policy` for the 24 distinct starts. Compare `final_policy` with `random_baseline` on the separate list of 100 sampled starts. The summary command checks the archived states from these runs and repeats the final and exhaustive evaluations.
 
 Both programs default to seed 42 when run without `--seed`. Only compare completed runs with the same configuration. Use the same environment for training and verification.
+
+### Compact Iris classifiers
+
+Use the [CPU setup](#cpu-setup-for-iris-and-grid-navigation) and a fresh output directory to reproduce the [five comparisons](../BENCHMARKS.md#compact-iris-classifiers). If you already have the completed evaluation, [rebuild both figures](#rebuild-the-iris-figures) without retraining.
+
+```bash
+out=results/iris-compact
+for fold in 0 1 2 3 4
+do
+  for start in 10 20
+  do
+    python -m examples.iris_compact --fold "$fold" --start "$start" --root "$out"
+  done
+done
+python -m examples.iris_compact_score --root "$out" --workers 2
+```
+
+The training command saves the conditions that start at the requested size in `fold-N/START`. In `training.json`, the probe indices refer to positions in the training subset. For a start of 10, the upper triangle of `evidence` counts difficult flowers for each pair of species. The first seven epochs are shared within a starting size.
+
+The scoring command audits all ten training records, fits the feature gains and selects checkpoints on validation data. I use a [batched CPU evaluator](../examples/iris_batch.py) for weighted validation. Each flower has its own copy of the active circuit. The program writes the selected epochs and gains to `evaluation/selection.json` before scoring any test fold. It replays every selected validation response one flower at a time and requires exact agreement before evaluating that model on test flowers.
+
+#### Rebuild the Iris figures
+
+Keep `selection.json` and `summary.json` together in the same `evaluation/` directory. Set `out` to the directory you used for training.
+
+```bash
+out=results/iris-compact
+python docs/iris_compact_preview.py --summary "$out/evaluation/summary.json" --output "$out/iris-compact.png"
+python docs/iris_pathways.py --summary "$out/evaluation/summary.json" --output "$out/iris-pathways.png"
+```
+
+- **[Test accuracy and training cost](iris-compact.png)**. In `summary.json`, each condition has one prediction per Iris row in dataset order. The `cost` fields cover all 15 training epochs plus any growth probe. The uncalibrated (`plain`) and calibrated (`weighted`) models share training. Their selected epochs can differ. To compare them at one epoch, use the paired validation responses in `selection.json`.
+- **[Pathways at inference](iris-pathways.png)**. The diagram uses the calibrated adaptive network. The script checks the hash of `selection.json` and reads the validation responses for each selected epoch. It compares those with `scores[].adaptive.weighted.muted_validation` in `summary.json`. These counts cover five sets of 24 validation trials, separate from the test scores above.
+
+Each key names the connections I temporarily silenced. With `cortex` muted, only the direct path reaches the motor neurons. With `input` muted, only the cortical path reaches them. The separate `added` check silences the new cells' motor connections in the four folds where the network grew. I restore the weights after each check. See [what changed](../BENCHMARKS.md#which-connections-drove-the-predictions) and [what I plan to train next](../BENCHMARKS.md#can-the-cortex-learn-without-the-direct-path).
+
+### Cortical growth on Iris
+
+The standard Iris classifier learns a direct connection from the sensory neurons to the three class neurons. Its cortical output weights stay at zero. To test growth, I enabled reward-modulated STDP on the cortical output as well. I kept the original classifier as a separate reference and trained all five variants on the same splits.
+
+Use the [CPU setup above](#cpu-setup-for-iris-and-grid-navigation) to reproduce my [growth comparison](../BENCHMARKS.md#cortical-growth-on-iris). Choose a fresh output directory. Each run saves its validation history, training probes where applicable, and model checkpoints.
+
+```bash
+out=results/iris-growth
+for seed in 404 405 406
+do
+  for arm in off small large scheduled adaptive
+  do
+    python -m examples.iris_benchmark --cortex "$arm" --seed "$seed" --output "$out/$arm-$seed"
+  done
+done
+python -m examples.iris_growth_summary --root "$out" --verify-checkpoints --output "$out/summary.json"
+python docs/iris_growth_preview.py --summary "$out/summary.json" --output "$out/iris-growth.png"
+```
+
+In each epoch record, `cortex.size` is the population that produced the validation score. A change in `next_size` takes effect at the start of the next epoch. The first epoch with the best validation accuracy determines which model reaches the test set. That model can be smaller than the final population.
+
+The summary checks that the runs share the same data and settings, reconstructs the growth decisions and recalculates predictions from the motor spike counts. With `--verify-checkpoints`, it also replays validation from each saved model and measures what changes when the extra cells in a growing network lose their direct connections to the output. This diagnostic leaves the saved models intact.
+
+### Iris specialization
+
+I used five stratified folds for the [specialization experiment](../BENCHMARKS.md#iris-specialization). Each fold trains a 20-cell cortex once through epoch 7 and copies its state into four branches. They share the same order of training flowers through epoch 15. Run all five folds in fresh directories using the [CPU setup](#cpu-setup-for-iris-and-grid-navigation).
+
+```bash
+out=results/iris-specialization
+for fold in 0 1 2 3 4
+do
+  python -m examples.iris_specialization --root "$out" --fold "$fold"
+done
+python -m examples.iris_specialization_summary --root "$out" --verify-checkpoints --output "$out/summary.json"
+python docs/iris_specialization_preview.py --summary "$out/summary.json" --output "$out/iris-specialization.png"
+```
+
+In `fold-N/summary.json`, `probe.pairs` records the target and rival for each eligible new neuron. Its indices refer to positions in `protocol.train_ids`. The two example-based branches use the same target and rival classes for each cell. The `focused` branch prioritizes mistakes and close calls, while `uniform` samples the target example uniformly within its class. The `random` branch keeps the original weights and `fixed` keeps the original 20 neurons.
+
+The pooled summary reports paired changes on the same test rows. With `--verify-checkpoints`, it also replays validation. Each entry in `validation_spike_margins` is one neuron's mean spike count for its target species minus the mean for its rival species during an 80 ms presentation.
 
 ## Running the tests
 

@@ -2,7 +2,7 @@
 
 I built this open-source Python simulator to study how networks of spiking neurons learn, form connections and grow. You can build a circuit, stimulate it, reward a response and save its state to repeat an experiment.
 
-**Can a small network decide when to add neurons without forgetting familiar patterns?** I use handwritten digits to study this question. I also explore how neurons learn from rewards in [flower classification and grid navigation](#learning-from-rewards).
+**When does adding neurons help a small network learn?** On MNIST, I study when to grow and how to remember familiar digits. On [Iris](#learning-from-rewards), I trace which connections actually change the network's predictions.
 
 [Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md)
 
@@ -47,18 +47,28 @@ In this [separate pilot](BENCHMARKS.md#starting-with-100-excitatory-neurons), th
 | Did growth improve accuracy? | **79.10%** growing from 100 pairs and **79.30%** starting at the same final sizes. |
 | Did the selection rule help? | **79.10%** with guided selection and **79.03%** with uniformly sampled examples. |
 
-The [controls](BENCHMARKS.md#recruitment-controls-at-5000-images) showed no clear advantage for guided selection. In my [next experiment](BENCHMARKS.md#when-should-the-network-grow), I plan to compare adaptive and preset growth schedules as new digits appear. I'll track how well the network remembers familiar digits.
+The [controls](BENCHMARKS.md#recruitment-controls-at-5000-images) showed no clear advantage for guided selection. My [next MNIST experiment](BENCHMARKS.md#when-should-the-network-grow) will compare adaptive and preset growth schedules as new digits appear. I'll track how well the network remembers familiar digits.
 
 ## Learning from rewards
 
-For each task, I trained three networks from scratch using the [Izhikevich simulator](docs/simulator.md). Rewards change the strength of connections that recently contributed to a response.
+I used the [Izhikevich simulator](docs/simulator.md) for both tasks. Rewards change the strength of connections that recently contributed to a response.
 
 | Task | Result | Reference |
 |---|---|---|
-| [Iris flower classification](BENCHMARKS.md#iris-classification) | **91.11%** mean test accuracy using spikes alone, 82 correct predictions in 90 trials | Logistic regression scored **95.56%** on the same splits. |
+| [Iris flower classification](BENCHMARKS.md#compact-iris-classifiers) | **96.00%** with 20 cortical neurons (103 total). Motor spikes classified 144 of 150 flowers correctly across five test folds. | Logistic regression scored **94.67%** (142/150) on the same folds. |
 | [Navigation on one 5 × 5 grid](BENCHMARKS.md#grid-navigation) | **91.67%** of routes (66/72) succeeded using spikes alone. The other six required a decision based on voltage. | Across all 24 starts per run, routes averaged **4.58 steps** against a minimum of **4.17**. |
 
-[Learning curves and reproduction commands](docs/experiments.md#iris-and-grid-navigation)
+On Iris, I weighted each measurement by how well it separated species in the training data. Petal length and width received the most weight in every fold. I reached **96%** with 20 cortical neurons from the start and by growing from 10 to 20. Adaptive growth averaged **16.8 cortical neurons** and classified one fewer flower correctly (**95.33%**).
+
+### What did the cortex contribute?
+
+Sensory neurons can reach the output directly or through the cortex. I switched off each path in turn after training the adaptive network. On validation, cutting the cortical output changed **one decision**. Cutting the direct path left the output neurons silent every time.
+
+![On 120 validation trials, the calibrated adaptive network made 120 correct predictions with both paths, 119 with the direct path alone and none with the cortical path alone.](docs/iris-pathways.png)
+
+My [next Iris experiment](BENCHMARKS.md#can-the-cortex-learn-without-the-direct-path) asks whether the cortex can learn to distinguish species if the direct path is absent from the start.
+
+[Reproduce the Iris results and figure](docs/experiments.md#compact-iris-classifiers) · [Run grid navigation](docs/experiments.md#iris-and-grid-navigation)
 
 ## Quickstart
 

@@ -80,6 +80,8 @@ Use the following controls independently to choose which mechanisms can change d
 | `disable_reward_modulated_plasticity()` | Disables reward-modulated updates and resets traces and dopamine. |
 | `get_projection("cortex", "output")` | Returns the requested projection or raises `KeyError` if it is absent. |
 
+Freezing plasticity leaves the learned weights in place, so spikes can still travel along the projection. In the [Iris pathway check](../BENCHMARKS.md#which-connections-drove-the-predictions), I also set one projection's weights to zero on a copy of the trained network. This lets me measure how much the predictions depend on that connection during inference. The [evaluation code](../examples/iris_compact_score.py) restores the weights after each check.
+
 ### Reward a single output
 
 Keep the restriction active throughout the reward pulse. This example stimulates the two cells of the first synapse in sequence to build an eligibility trace, then rewards the connected output. Compare the weight before and after the reward.
