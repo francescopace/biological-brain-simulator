@@ -4,6 +4,7 @@
 
 | Goal | Start here |
 |---|---|
+| Repeat the MNIST comparison with new initial weights and delays | [Initialization study](mnist-initialization.md#reproduction) |
 | Reproduce the [spike timing and plasticity experiments](spike-information.md) | [Read spike timing and calibrate delays](#read-spike-timing-and-calibrate-delays) |
 | Reproduce the [previous six experiments](roadmap.md) | [Iris pathways and MNIST comparisons](#iris-pathways-and-mnist-comparisons) |
 | Learn how neurons and connections grow | [Simulator guide](simulator.md) |
@@ -382,7 +383,7 @@ python docs/mnist_timing_preview.py --summary results/lif-timing/fresh/summary.j
 
 I save the decisions in `plan.json` before simulation on new rows. In `fresh/summary.json`, `models` groups the scores by population. Each method includes the three prediction arrays in seed order. The `minus_*` entries give paired changes in percentage points. Repeating the commands checks the saved files against the same sources and model states.
 
-The [validation results](spike-information.md#fresh-validation) include the shuffled control and every seed. The [chart](mnist-timing.png) shows mean accuracy and the intervals over images.
+The [validation results](spike-information.md#fresh-validation) include the shuffled control and every seed. The [chart](mnist-timing.png) shows mean accuracy and the intervals over images. I used this report as the reference for the [initialization study](mnist-initialization.md).
 
 For Iris, use the [trained cortical pathways](#iris-training-with-selected-pathways) and follow the [delay calibration and evaluation commands](iris-recovery.md#reproduction). This experiment uses the Heun backend.
 

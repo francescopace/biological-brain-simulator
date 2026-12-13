@@ -4,7 +4,7 @@ I built this open-source Python simulator to study how networks of spiking neuro
 
 **When does adding neurons help a small network learn?** On [MNIST](#mnist-benchmarks), I reached **88.60%** on the official test with 400 pairs of neurons and **85.84%** with 200. On [Iris](#learning-from-rewards), I traced which connections helped the network identify **144 of 150** flowers.
 
-[Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md) · [Latest experiments](docs/spike-information.md)
+[Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md) · [Latest experiments](docs/mnist-initialization.md)
 
 ## What is a spiking neural network?
 
@@ -31,7 +31,7 @@ Each pair contains one excitatory and one inhibitory neuron. [Giving more weight
 
 The larger networks fell 1.40 percentage points short of my 90% target. Halving the population cost 2.76 points. Nearly half the extra errors came from confusing **4 and 9**. [See the gains and confidence intervals](docs/mnist-votes.png).
 
-**New validation results.** I then let each neuron contribute evidence for all ten digits using the same 5,000 labels. On [5,000 new validation images](docs/spike-information.md#fresh-validation), accuracy rose from 87.74% to **89.59% with 400 pairs** and from 84.81% to **86.98% with 200**. I kept the networks fixed and left the official test scores above unchanged.
+**Follow-up on validation images.** I then let each neuron [contribute evidence for all ten digits](docs/spike-information.md#fresh-validation) using the same 5,000 labels. This improved [all 12 networks across six initializations per size](docs/mnist-initialization.md). On the same 5,000 validation images, mean accuracy rose from 87.60% to **89.35% with 400 pairs** and from 84.86% to **86.95% with 200**. The official test scores above remain unchanged.
 
 I based these networks on [Diehl and Cook (2015)](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full). They reported **87.0% with 400 pairs** after three passes over 60,000 images and **82.9% with 100 pairs** after 40,000 examples. The [training budgets, calibration and averaging methods differ](docs/experiments.md#reading-the-benchmark-comparisons), so I treat those scores as context.
 

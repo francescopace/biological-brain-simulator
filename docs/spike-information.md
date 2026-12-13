@@ -4,7 +4,7 @@
 
 **I improved all six MNIST networks by changing how I read the spikes.** On [5,000 new validation images](#fresh-validation), I reached **89.59% with 400 pairs** and **86.98% with 200**. Both means fell just short of my targets of 90% and 87%. Using the timing of the spikes gave no clear additional gain.
 
-I kept the same 30,000 training images and 5,000 calibration labels. I used only the training partition here and left the [previous official MNIST scores](roadmap.md#6-official-mnist-test) unchanged. Every MNIST comparison uses seeds 301, 302 and 303.
+I kept the same 30,000 training images and 5,000 calibration labels. I used only the training partition here and left the [previous official MNIST scores](roadmap.md#6-official-mnist-test) unchanged. I used seeds 301, 302 and 303 in this study. I later [repeated the comparison with three new initializations](mnist-initialization.md) and saw a gain on all six new networks.
 
 | Step | Measurement | Progress |
 |---|---|---|
@@ -117,7 +117,7 @@ I expected the new rule to help when no active neuron preferred the right digit.
 
 I would use the all-digit count rule as my next baseline. It passed the improvement criterion for both sizes. With 200 pairs I fell three correct decisions short of 87% across the three seeds. With 400 I fell 61 short of 90%. Both target values lie inside the respective intervals. Splitting spikes into two windows gained two decisions with 200 pairs and lost five with 400. I found no reliable benefit from that split.
 
-The separate logistic regression passed both targets on average using the same 5,000 labels. Its 400-pair mean exceeded 90% by **one decision** across the three seeds. Its advantage over the count rule was clearer with 200 pairs. I would repeat the comparison with new training seeds before drawing conclusions about other networks.
+The separate logistic regression passed both targets on average using the same 5,000 labels. Its 400-pair mean exceeded 90% by **one decision** across the three seeds. Its advantage over the count rule was clearer with 200 pairs. With [new initial weights and delays](mnist-initialization.md#how-much-did-initialization-matter), its 400-pair mean was 89.92%.
 
 I independently reconstructed the features from the event records and checked all 150,000 predictions, using scikit-learn's multinomial naive Bayes implementation for the three log-frequency variants. I also reproduced the saved report from the six recordings. My local `plan.json` has SHA-256 digest `8971ba35b7f4e4cab64302ec848b67cf8aaa6fd0c2d67a89cf5fe855d21059a5`.
 
