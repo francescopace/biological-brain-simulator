@@ -2,12 +2,22 @@
 
 [MNIST](#mnist-results) · [Iris](#compact-iris-classifiers) · [Grid navigation](#grid-navigation) · [Research plans](#next-research-measurements)
 
+I track the follow-up experiments, decision criteria and results in the [Iris and MNIST experiment log](docs/roadmap.md).
+
 ## MNIST results
 
-After [30,000 training images](#extending-training-to-30000-images), the three conductance-LIF networks reached **87.71% mean validation accuracy** (95% interval 86.93% to 88.45%). They used power-law STDP and 5,000 calibration labels. The same 5,000 evaluation images gave **87.33%** at 20,000 training images, when they were first used in this study.
+I scored all six frozen conductance-LIF networks on the [10,000 official MNIST test images](docs/roadmap.md#6-official-mnist-test). With 30,000 training images, 5,000 calibration labels and purity weighting, I reached **88.60% with 400 pairs** and **85.84% with 200**. Halving the population cost 2.76 percentage points on average (paired 95% image interval for 200 minus 400, −3.10 to −2.39). The [training work count](docs/roadmap.md#4-training-200-pairs-on-30000-images) fell by 48.57%.
+
+With equal votes, those networks scored 88.03% and 84.64% respectively. Weighting helped all six networks. I selected the rule on validation before testing either population. The [full results](docs/roadmap.md#6-official-mnist-test) include every seed, paired differences, retry counts and the limits of the comparison.
+
+### Validation before the official test
+
+With the same three frozen 400-pair networks and 5,000 labels, I [weighted each neuron's vote by its selectivity](docs/roadmap.md#1-weighting-the-mnist-votes). On 5,000 additional validation images, mean accuracy increased from **87.83% to 88.51%**. The gain was positive in every seed.
+
+In the earlier [30,000-image study](#extending-training-to-30000-images), the three 400-pair networks reached **87.71% mean validation accuracy** (95% interval 86.93% to 88.45%). I used power-law STDP, 5,000 calibration labels and equal votes. The same 5,000 evaluation images gave **87.33%** at 20,000 training images, when I first used them in this study.
 
 - **Smaller networks.** In a separate [5,000-image growth pilot](#starting-with-100-excitatory-neurons), fixed networks with 200 excitatory cells scored 81.33% versus 80.37% with 400. Starting with 100 and growing to 133–136 reached 79.10%. Guided initialization gained 2.23 percentage points over random weights but only 0.07 points over [grouping spikes from uniformly sampled images](#recruitment-controls-at-5000-images).
-- **Research direction.** I put larger runs of the coverage filter on hold. Each growing control replayed its seed's guided schedule, leaving open [whether activity helps determine when to grow](#when-should-the-network-grow).
+- **Research direction.** I put larger runs of the coverage filter on hold. A [separate timing pilot](#when-should-the-network-grow) found no clear benefit from letting activity determine when to add neurons.
 - **More training.** With the same 1,000 calibration labels and 1,000 validation images, mean accuracy rose from [63.97% at 1,000 training images](#learning-curve-through-5000-images) to [85.47% at 10,000](#extending-training-to-10000-images) and [86.80% at 20,000](#extending-training-to-20000-images).
 - **More calibration labels.** At 20,000 images, I froze the networks and assigned neurons to digits using either 1,000 or 5,000 labels from the same training history. All three networks improved on every evaluation cohort. The table shows this comparison at 20,000 images.
 
@@ -17,7 +27,7 @@ After [30,000 training images](#extending-training-to-30000-images), the three c
 | [Reused confirmation](#calibrating-the-frozen-models-with-5000-labels) | 1,000 | 85.93% | 86.80% | +0.87 (−0.03 to +1.77) |
 | [Previously unused images](#checking-the-two-assignments-on-unused-images) | 5,000 | 86.40% | **87.33%** | **+0.93 (+0.53 to +1.32)** |
 
-These are balanced samples from the MNIST training partition. The intervals reflect uncertainty over images for the three fixed networks and calibration sets. The official test partition remains unused in this study. The [published 87% result](#power-law-stdp-on-conductance-lif-v2) used a different protocol.
+These are balanced samples from the MNIST training partition. The intervals reflect uncertainty over images for the three fixed networks and calibration sets. I used the official partition only for the [final LIF comparison](docs/roadmap.md#6-official-mnist-test). The [published 87% result](#power-law-stdp-on-conductance-lif-v2) used a different protocol.
 
 The [optional frozen CPU kernel](#extending-training-to-20000-images) reduced inference time by a factor of 2.43 in a small Apple M2 comparison. A complete validation replay at 15,000 training images matched all 1.2 million spike counts. Training used the general kernel throughout.
 
@@ -316,7 +326,7 @@ The new IDs are in `results/lif-labels/holdout/plan.json`. Keep them and their p
 
 The paired gain was **0.93 percentage points** (+0.53 to +1.32). Across 15,000 decisions on 5,000 images, the expanded calibration corrected 467 errors and introduced 328. Confusions of 9 with 4 fell from 205 to 132, while confusions of 4 with 9 fell from 203 to 199. Each direction has 1,500 decisions. An independent replay checked all 27,800 IDs and pixel vectors for uniqueness and reproduced the 30,000 predictions across both budgets.
 
-The gain is positive throughout the paired interval. The 87.33% point estimate exceeds 87%, but its own interval includes 87%. The intervals account for shared images across networks and condition on the trained models and calibration set. The canonical MNIST test split remains unused in this experiment.
+The gain is positive throughout the paired interval. The 87.33% point estimate exceeds 87%, but its own interval includes 87%. The intervals account for shared images across networks and condition on the trained models and calibration set. I drew all images for this experiment from the training partition.
 
 The holdout summary stores predictions for both budgets, the interval for the gain and the accuracy interval for 5,000 labels. To reproduce the accuracy intervals for both budgets from the saved predictions, run the following from the repository root.
 
@@ -395,7 +405,7 @@ Each group supplies one new input column. I mix 35% of its mean pattern with 65%
 
 ![Validation accuracy and number of pairs simulated, with the input weights of the first ten recruited cells at birth and after training.](docs/mnist-growth.png)
 
-Fixed 200 scored **0.97 percentage points above fixed 400** on average (paired 95% interval −0.40 to +2.30). Two seeds improved and one declined. The result supports testing half the population on longer runs. Superiority and equivalence both remain open. Guided growth finished 1.27 points below fixed 400 (−2.87 to +0.30).
+Fixed 200 scored **0.97 percentage points above fixed 400** on average (paired 95% interval −0.40 to +2.30). Two seeds improved and one declined. In the [longer run](docs/roadmap.md#4-training-200-pairs-on-30000-images), 200 pairs fell 3.15 points behind 400 on validation. The two studies used different calibration and validation samples. Guided growth finished 1.27 points below fixed 400 (−2.87 to +0.30).
 
 The last column counts the E/I pairs present for each training attempt, including retries, then sums over attempts and averages over seeds. Relative to fixed 400, this count fell by 49.1% with fixed 200 and 68.1% with guided growth. The latter averaged 123.9 pairs over the 5,000 distinct inputs. The count excludes the cost of collecting and grouping patterns, initializing weights and allocating the temporary 400-column bank. It cannot establish a saving in runtime, peak memory or energy.
 
@@ -477,25 +487,11 @@ Add `--resume` to an interrupted training command. The report reloads the traini
 
 ### When should the network grow?
 
-**Proposed experiment, no results yet.** The [controls](#recruitment-controls-at-5000-images) varied how new cells were initialized. They kept the timing of births fixed. I plan to test whether a network benefits from adding cells when an unfamiliar pattern starts to recur. An isolated noisy image should rarely trigger growth.
+I [tested the timing of growth](docs/roadmap.md#5-growing-as-new-digits-appear) on three streams that introduced digits 5–9 at different times. I compared adding 20 pairs when a group of recurring inputs was poorly represented with adding the same pairs after 900 inputs. I also trained fixed networks of 100 and 120 pairs and ran the detector on streams with no new classes.
 
-**Input stream.** Start with a subset of MNIST digits. Introduce the remaining digits at different points in different streams, interspersed with familiar digits. Add isolated distractors. In a control stream, keep the distractors but introduce no new digit classes. Hide digit labels and change points from the learning and growth rules. Pair runs by seed, image order and input spike draws.
+The detector responded to two of three changes. It never fired in the 27 control windows. On seed 701, a deadline forced the addition after both evaluation points. At 100 and 300 new examples, adaptive growth averaged **45.33%** on new digits against **45.44%** for the preset schedule. This missed my threshold of a two-point gain with improvement on every seed. The two schedules coincided on one seed.
 
-| Comparison | What it tests |
-|---|---|
-| Activity-dependent births vs. births scheduled before seeing the stream | The primary comparison tests timing. Start with the same population, allocate the same number of new pairs and give each successive pair identical starting weights, delays and thresholds across schedules. |
-| Fixed from the start at the final size | Tests whether providing all the capacity immediately works as well. These neurons have more time to learn. |
-| Fixed at the initial size | Measures how well the original population adapts through plasticity alone. |
-
-Use the same learning rule and label budget throughout. Set the birth quota and the rule for any unused slots in advance. Count any forced births separately from activity triggers. Check cumulative pairs across training attempts, including retries. Compare schedules at similar cumulative work and report actual runtime and peak memory including the growth controller.
-
-**Measurements on frozen checkpoints**
-
-- **Adaptation.** Compare mean accuracy on new digits at prespecified numbers of new examples seen since the change. Use a common balanced calibration set for the joint readout, separate from validation. Keep evaluation labels and responses out of the training stream.
-- **Retention.** Measure the change in old-digit accuracy on the same held-out images before and after the shift. Keep the original cells' assignments fixed for this check. Report accuracy with the recalibrated joint readout separately.
-- **Selectivity.** Record the delay to the first activity-triggered birth after recurring examples begin and the rate of such births in windows containing only familiar inputs and isolated distractors.
-
-**Decision.** Before running the comparison, specify a minimum useful gain in adaptation, an acceptable loss in retention, a maximum false trigger rate and a workload tolerance. Pursue adaptive timing only if it meets those criteria across new seeds and shift times. Use fresh validation images from the training partition and reserve the official test for a final protocol. The [literature review](docs/mnist-recruitment-literature.md#closest-precedents) explains which parts of the approach have precedents.
+I am keeping preset growth as the reference. The [full results](docs/roadmap.md#results-on-the-changing-stream) cover adaptation, retention, workload and the limitations of this pilot. The [literature review](docs/mnist-recruitment-literature.md#closest-precedents) explains which parts of the approach have precedents.
 
 ### Native runtime check
 
@@ -1423,9 +1419,9 @@ I temporarily set one group of connections to the motor neurons to zero, then re
 - **Direct sensory outputs.** The cortex still received sensory spikes, but the motor neurons never fired. All 120 trials counted as errors.
 - **Only the new cells' outputs.** In the four folds where the network grew, all 96 predictions stayed the same. The new cells could still affect other cortical neurons.
 
-This tells me which signals the trained classifier relied on. It leaves open whether the cortical spikes carry information about the species that the motor neurons failed to use.
+This told me which signals the trained classifier relied on. In a [follow-up with 20 cortical neurons](docs/roadmap.md#2-training-each-iris-pathway), I removed the direct path before training. The motor neurons stayed silent on all 150 test trials, yet a separate classifier identified 134 flowers correctly from cortical spikes.
 
-[Train and score the models](docs/experiments.md#compact-iris-classifiers) · [Rebuild the figures](docs/experiments.md#rebuild-the-iris-figures) · [Next Iris experiment](#can-the-cortex-learn-without-the-direct-path)
+[Train and score the models](docs/experiments.md#compact-iris-classifiers) · [Rebuild the figures](docs/experiments.md#rebuild-the-iris-figures) · [Training without the direct path](#can-the-cortex-learn-without-the-direct-path)
 
 ### Iris specialization
 
@@ -1878,21 +1874,19 @@ These papers cover mechanisms represented in the current MNIST experiments:
 
 ### Can the cortex learn without the direct path?
 
-My next priority on Iris is to explain [why the motor neurons fell silent](#which-connections-drove-the-predictions). I plan to hold the cortex at **20 neurons**. This was the smallest fixed model I tested that reached 96% after calibration, and it produced a spike response on every test trial.
+I [trained the pathways separately](docs/roadmap.md#2-training-each-iris-pathway) with 20 cortical neurons and no sensory calibration. With both paths the motor neurons classified 140/150 flowers correctly, versus 138/150 with only the direct path. When I removed the direct path from the start, every test trial was silent. A separate logistic regression on those same networks' cortical spikes classified **134/150** correctly.
 
-1. **Can the cortical path drive the output on its own?** I will train three networks from scratch. One will use both paths, one only the direct path and one only the cortical path. Unused connections will stay off from the first example. All three will share the folds, initial weights on common connections, training order, teacher signal and 15-epoch budget. I will omit the extra calibration because it applies only to the direct path.
-2. **Do cortical spikes distinguish the species?** I will record cortical spike counts without the teacher and fit a separate logistic regression on the training counts. Accurate predictions from those counts alongside silent motor neurons would point me toward the connections to the output. This diagnostic gets its own score.
-3. **Does learning change what the cortex encodes?** In the current fixed network, R-STDP changes the connections to the motor neurons. The sensory connections into the cortex stay fixed. With only the cortical path active, I will compare fixed and plastic sensory inputs while keeping the output learning rule the same.
+I also [enabled local STDP on sensory inputs to the cortex](docs/roadmap.md#3-learning-the-sensory-inputs-to-the-cortex). It changed nearly every input weight. The motor neurons still failed to fire. At epoch 15 the separate decoder improved from 134 to 139 correct predictions with all cortical neurons, but fell from 129 to 125 when I used only neurons connected to the output. I treat both comparisons as exploratory.
 
-I will select checkpoints on validation and compare accuracy, silent trials and paired errors on the same test rows. Silence counts as an error. I have already studied these folds, so the results will remain exploratory. Before revisiting growth, I want to see whether a fixed cortex can reliably drive the output and whether learning its inputs improves classification.
+My next step is to measure the current and voltage in the motor neurons without the teacher. I want to know whether the cortical spikes arrive close enough together to bring a motor neuron to threshold before I change the connections or add cells.
 
 ### MNIST growth and retention
 
-On MNIST, I plan to [test when to add neurons as new digits appear](#when-should-the-network-grow). I will measure how quickly the network recognizes new digits and how much accuracy it retains on familiar ones.
+I [tested when to add neurons as new digits appear](docs/roadmap.md#5-growing-as-new-digits-appear). I am pausing this trigger rule. The pilot showed no reliable gain in learning new digits sooner.
 
 ### MNIST accuracy improvements
 
-- **Conductance-LIF v2** — Compare [fixed 200 and 400 pairs](#starting-with-100-excitatory-neurons) on a longer training run with the same calibration labels and a fresh evaluation cohort. Separately, the [30,000-image checkpoints](#extending-training-to-30000-images) allow a comparison of nested calibration sets of 5,000 and 10,000 labels.
+- **Conductance-LIF v2** — I would first examine how often cells assigned to 4 also respond to 9 and vice versa. I would then compare nested calibration sets of 5,000 and 10,000 labels on the same [frozen networks](docs/roadmap.md#4-training-200-pairs-on-30000-images). I would select changes on training-partition validation images and keep the [official comparison](docs/roadmap.md#6-official-mnist-test) fixed.
 - **Izhikevich simulator** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
 
 ### Qualitative advantages over conventional ML

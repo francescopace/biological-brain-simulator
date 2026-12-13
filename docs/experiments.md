@@ -4,11 +4,12 @@
 
 | Goal | Start here |
 |---|---|
+| Reproduce the six [follow-up experiments](roadmap.md) | [Iris pathways and MNIST comparisons](#iris-pathways-and-mnist-comparisons) |
 | Learn how neurons and connections grow | [Simulator guide](simulator.md) |
 | Recognize digits from spike counts | [Conductance-based leaky integrate-and-fire (LIF) experiments](#mnist-with-spike-only-classification) |
 | Evaluate the main simulator on digits | [Izhikevich experiments](#mnist-with-the-main-izhikevich-simulator) |
-| Reproduce the Iris results in the README | [Compact Iris classifiers](#compact-iris-classifiers) |
-| Check which pathways drive the predictions | [Rebuild the Iris figures](#rebuild-the-iris-figures) |
+| Reproduce the 96% Iris result | [Compact Iris classifiers](#compact-iris-classifiers) |
+| Check which pathways drive the predictions | [Switch off paths after training](#rebuild-the-iris-figures) or [train them separately](#iris-training-with-selected-pathways) |
 | Train a navigation policy or reproduce the earlier Iris runs | [Iris and grid navigation](#iris-and-grid-navigation) |
 | Test when to add cortical neurons | [Cortical growth on Iris](#cortical-growth-on-iris) |
 | Test what new cortical neurons learn | [Iris specialization](#iris-specialization) |
@@ -16,7 +17,7 @@
 
 ## MNIST with spike-only classification
 
-The conductance-LIF v2 experiment compares power-law STDP, triplet STDP and a fixed-weight control. It uses 400 excitatory and 400 inhibitory cells. Digit labels are used after training to assign neurons to classes. Classification uses only the mean spike count within each assigned class.
+In the original conductance-LIF v2 experiment I compared power-law STDP, triplet STDP and a fixed-weight control with 400 excitatory and 400 inhibitory cells. I used digit labels after training to assign neurons to classes. I later [tested a weighted vote](roadmap.md#1-weighting-the-mnist-votes) and [halved the population](roadmap.md#4-training-200-pairs-on-30000-images). All these classifiers use spike counts alone.
 
 The first run downloads MNIST from OpenML and caches it in `.sklearn_data/`. To try one seed with the optional C11 backend on macOS or Linux, run the following from the repository root.
 
@@ -34,9 +35,9 @@ This example uses the learning rate that reached **63.67%** in the [three-seed p
 
 ### Reading the benchmark comparisons
 
-The [README table](../README.md#mnist-benchmarks) gives context for the 100- and 400-pair networks. [Diehl and Cook (2015), sections 2.6 and 3](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full) used a pass over the training set for neuron assignment and averaged ten presentations of the 10,000 official test images. The 400-pair result followed three passes over 60,000 training images. The 100-pair result followed 40,000 examples. Here, training counts exclude retries.
+The [README table](../README.md#mnist-benchmarks) compares two sizes of fixed network. [Diehl and Cook (2015), sections 2.6 and 3](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full) used a pass over the training set for neuron assignment and averaged accuracies over ten presentations of the official test set to the same trained network. The 400-pair result followed three passes over 60,000 training images. The 100-pair result followed 40,000 examples. Here, training counts exclude retries.
 
-For the 100-pair pilot, I used 1,000 calibration labels and 1,000 validation images. For the longer 400-pair study, I used 5,000 of each. I drew both samples from the training partition. Given the different protocols, my 87.71% on validation and the paper's 87.0% on the official test set cannot establish a performance advantage.
+For the [short growth pilot](../BENCHMARKS.md#starting-with-100-excitatory-neurons), I used 1,000 calibration labels and 1,000 validation images. For the [longer comparison](roadmap.md#4-training-200-pairs-on-30000-images), I used 5,000 of each and a second 5,000-image sample to confirm the vote on 400 pairs. All came from the training partition. For the [official test](roadmap.md#6-official-mnist-test) I average accuracy over three separately trained networks, evaluating each once on all 10,000 images. These differences in training, label budget and averaging limit comparisons with the paper.
 
 For a comparison under the same conditions, see the [frozen evaluation](../BENCHMARKS.md#frozen-evaluation-on-1000-additional-images). With 400 pairs and identical training inputs, lower-rate power-law STDP gained 23.60 percentage points over fixed weights (paired 95% image interval +21.40 to +25.87). The [literature review](mnist-recruitment-literature.md) explains how competition and neuron growth differ across models.
 
@@ -62,9 +63,11 @@ The [growth rule](../examples/lif_recruitment.py) runs outside the circuit. It c
 
 For classification, freeze the network and assign each responsive neuron to the digit that elicited its highest mean spike count on the labeled calibration images. On a new image, average the spike counts of the neurons assigned to each digit. The highest mean wins. The classifier abstains if all scores are zero.
 
+With **equal votes** every neuron in a digit group has the same influence. With **purity weighting** I give a neuron more influence when it responds selectively. If 80 of its 100 calibration spikes came from its preferred digit, its weight is 0.8. For each digit I divide the weighted sum of spike counts by the sum of weights in that group. Both methods use the same neuron assignments and responses.
+
 ### Reproduce the README figures
 
-For the flower classifier, see [Rebuild the Iris figures](#rebuild-the-iris-figures).
+For the [Iris pathway comparison](../README.md#what-did-the-cortex-contribute), use [Iris training with selected pathways](#iris-training-with-selected-pathways). For the MNIST vote chart, see [Final MNIST comparison](#final-mnist-comparison).
 
 To reproduce the [30,000-image preview](../README.md#mnist-preview), follow the [three-seed protocol](../BENCHMARKS.md#reproduction) through [20,000 training images](../BENCHMARKS.md#extending-training-to-20000-images), [compare calibration budgets](../BENCHMARKS.md#calibrating-the-frozen-models-with-5000-labels), [evaluate the held-out images](../BENCHMARKS.md#checking-the-two-assignments-on-unused-images) and [continue to 30,000](../BENCHMARKS.md#extending-training-to-30000-images). The single-seed example above is a smaller run.
 
@@ -174,7 +177,7 @@ python -m examples.build_heun
 export BRAIN_NATIVE_HEUN=1
 ```
 
-For the Iris results in the README, go straight to [Compact Iris classifiers](#compact-iris-classifiers).
+For the Iris results in the README, see [Compact Iris classifiers](#compact-iris-classifiers) and [Iris training with selected pathways](#iris-training-with-selected-pathways).
 
 #### Grid navigation and earlier Iris runs
 
@@ -235,7 +238,7 @@ python docs/iris_pathways.py --summary "$out/evaluation/summary.json" --output "
 - **[Test accuracy and training cost](iris-compact.png)**. In `summary.json`, each condition has one prediction per Iris row in dataset order. The `cost` fields cover all 15 training epochs plus any growth probe. The uncalibrated (`plain`) and calibrated (`weighted`) models share training. Their selected epochs can differ. To compare them at one epoch, use the paired validation responses in `selection.json`.
 - **[Pathways at inference](iris-pathways.png)**. The diagram uses the calibrated adaptive network. The script checks the hash of `selection.json` and reads the validation responses for each selected epoch. It compares those with `scores[].adaptive.weighted.muted_validation` in `summary.json`. These counts cover five sets of 24 validation trials, separate from the test scores above.
 
-Each key names the connections I temporarily silenced. With `cortex` muted, only the direct path reaches the motor neurons. With `input` muted, only the cortical path reaches them. The separate `added` check silences the new cells' motor connections in the four folds where the network grew. I restore the weights after each check. See [what changed](../BENCHMARKS.md#which-connections-drove-the-predictions) and [what I plan to train next](../BENCHMARKS.md#can-the-cortex-learn-without-the-direct-path).
+Each key names the connections I temporarily silenced. With `cortex` muted, only the direct path reaches the motor neurons. With `input` muted, only the cortical path reaches them. The separate `added` check silences the new cells' motor connections in the four folds where the network grew. I restore the weights after each check. See [what changed](../BENCHMARKS.md#which-connections-drove-the-predictions) and [what happened when I disabled the paths before training](roadmap.md#2-training-each-iris-pathway).
 
 ### Cortical growth on Iris
 
@@ -277,6 +280,81 @@ python docs/iris_specialization_preview.py --summary "$out/summary.json" --outpu
 In `fold-N/summary.json`, `probe.pairs` records the target and rival for each eligible new neuron. Its indices refer to positions in `protocol.train_ids`. The two example-based branches use the same target and rival classes for each cell. The `focused` branch prioritizes mistakes and close calls, while `uniform` samples the target example uniformly within its class. The `random` branch keeps the original weights and `fixed` keeps the original 20 neurons.
 
 The pooled summary reports paired changes on the same test rows. With `--verify-checkpoints`, it also replays validation. Each entry in `validation_spike_margins` is one neuron's mean spike count for its target species minus the mean for its rival species during an 80 ms presentation.
+
+## Iris pathways and MNIST comparisons
+
+The [experiment log](roadmap.md) records the protocols and decisions. The following commands run from the repository root. Experiment data and response files stay under the ignored `results/` directory.
+
+### Iris training with selected pathways
+
+Use the [Heun CPU setup](#cpu-setup-for-iris-and-grid-navigation). This comparison starts from scratch. It runs the three [pathway controls](roadmap.md#2-training-each-iris-pathway) and the [plastic sensory inputs](roadmap.md#3-learning-the-sensory-inputs-to-the-cortex) together.
+
+```bash
+python -m examples.iris_paths --root results/iris-paths --workers 3
+python -m examples.iris_paths_score --root results/iris-paths --workers 3
+python docs/iris_paths_preview.py --summary results/iris-paths/evaluation/summary.json --output results/iris-paths/iris-paths-trained.png
+```
+
+I save the decisions for all 20 models in `evaluation/selection.json` before scoring test rows. The saved checkpoints support frozen inference. They do not resume the local learning rule.
+
+### MNIST vote selection and confirmation
+
+Use the native CPU environment from the [three-seed protocol](../BENCHMARKS.md#reproduction), including the frozen kernel. Keep the same compiled libraries throughout. The following MNIST experiments depend on the [30,000-image checkpoints](../BENCHMARKS.md#extending-training-to-30000-images).
+
+```bash
+export BRAIN_NATIVE_LIF=1 BRAIN_DEVICE=cpu OMP_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 MKL_NUM_THREADS=1 VECLIB_MAXIMUM_THREADS=1
+python -m examples.mnist_vote --source results/lif-30k --output results/lif-vote --workers 3
+```
+
+The program verifies the existing spike files, saves the [candidate comparison](roadmap.md#1-weighting-the-mnist-votes) in `selection.json`, then locks the new validation IDs in `plan.json`. The `adopted` field in `summary.json` determines which vote to use in the final comparison. Rerunning the command checks the stored responses and results.
+
+### Continue the 200-pair networks
+
+Start with the three fixed 200-pair runs from the [growth pilot](../BENCHMARKS.md#starting-with-100-excitatory-neurons). Keep the 5,000, 10,000, 20,000 and 30,000-image study directories so the planner can reconstruct each training block. To continue an interrupted seed, add `--resume` to its training command.
+
+```bash
+python -m examples.mnist_compact plan --first results/lif-curve --growth-root results/lif-growth \
+  --ten results/lif-10k --twenty results/lif-20k --reference results/lif-30k --output results/lif-200
+for seed in 301 302 303
+do
+  python -m examples.mnist_compact train --seed "$seed" --output results/lif-200
+done
+python -m examples.mnist_power_fast score --output results/lif-200 --workers 3
+python -m examples.mnist_compact_summary --output results/lif-200 --reference results/lif-30k
+```
+
+### Test growth on a changing digit stream
+
+The [stream experiment](roadmap.md#5-growing-as-new-digits-appear) uses the 30,000-image study to identify prior rows. The 15 training runs start from new initial states. Each seed has its own change time. The `no_change` control keeps familiar digits and distractors throughout.
+
+```bash
+out=results/lif-stream
+python -m examples.mnist_continual plan --source results/lif-30k --output "$out"
+for seed in 701 702 703
+do
+  for arm in adaptive preset fixed100 fixed120 no_change
+  do
+    python -m examples.mnist_continual run --output "$out" --seed "$seed" --arm "$arm"
+  done
+done
+python -m examples.mnist_continual_score --output "$out" --workers 2
+python -m examples.mnist_continual_score --output "$out" --workers 2 --verify
+```
+
+### Final MNIST comparison
+
+Use the completed 200-pair, 400-pair and vote studies. Run `plan` first to check the validation reports and fix the six networks and voting rules. The separate `test` command evaluates all 10,000 official test rows. Repeating it checks the saved responses against the same plan. The [figure](mnist-votes.png) requires purity to have passed the confirmation step.
+
+```bash
+python -m examples.mnist_official plan --reference results/lif-30k --compact results/lif-200 \
+  --votes results/lif-vote --output results/lif-official
+python -m examples.mnist_official test --reference results/lif-30k --compact results/lif-200 \
+  --votes results/lif-vote --output results/lif-official --workers 6
+python docs/mnist_vote_preview.py --votes results/lif-vote/summary.json \
+  --official results/lif-official/summary.json --output results/lif-official/mnist-votes.png
+```
+
+In `summary.json`, `models` groups predictions by population and voting rule. Each row of `predictions` follows the official image order for one seed. The last column of each confusion matrix counts abstentions. `smaller_minus_larger` gives the paired differences in percentage points for 200 minus 400 pairs. I report those alongside the [official scores](roadmap.md#6-official-mnist-test).
 
 ## Running the tests
 

@@ -2,7 +2,7 @@
 
 Targeted literature review, 12 December 2026
 
-**My decision.** I put larger runs of the current coverage filter on hold. Prior work establishes spike-triggered growth, data-based weight initialization and learning with small populations. In my [5,000-image controls](../BENCHMARKS.md#recruitment-controls-at-5000-images), selecting poorly represented inputs improved mean accuracy by only 0.07 percentage points over a uniform sample. Whether the network can use its own activity to decide **when to grow** remains open.
+**My decision.** I put larger runs of the current coverage filter on hold. Prior work establishes spike-triggered growth, data-based weight initialization and learning with small populations. In my [5,000-image controls](../BENCHMARKS.md#recruitment-controls-at-5000-images), selecting poorly represented inputs improved mean accuracy by only 0.07 percentage points over a uniform sample. I later tested [when to grow on a changing stream](roadmap.md#5-growing-as-new-digits-appear).
 
 ## What this implementation does
 
@@ -58,9 +58,11 @@ The first window retained **86.6%** of its inputs and produced **75 of 103** bir
 
 ## Open question for continual learning
 
-Spike-triggered growth and suppression of redundant births have [precedents](#closest-precedents). The [proposed timing experiment](../BENCHMARKS.md#when-should-the-network-grow) asks a narrower question. At comparable cost, does an activity-dependent schedule help the network learn new digits sooner than a preset schedule while preserving recognition of familiar digits?
+Spike-triggered growth and suppression of redundant births have [precedents](#closest-precedents). I ran a [timing experiment](../BENCHMARKS.md#when-should-the-network-grow) to ask a narrower question. At comparable cost, does an activity-dependent schedule help the network learn new digits sooner than a preset schedule while preserving recognition of familiar digits?
 
-A stream with familiar digits and isolated distractors tests whether the rule spends its limited supply of new cells on noise. Holding the initial weights of each new pair constant across schedules separates timing from the choice of examples. This comparison has yet to run. A positive result would support the timing rule under those conditions. Scientific priority would still require a separate review of continual learning methods.
+A stream with familiar digits and isolated distractors tests whether the rule spends its limited supply of new cells on noise. Holding the initial weights of each new pair constant across schedules separates timing from the choice of examples.
+
+**Follow-up, 13 December 2026.** I detected two of three shifts in the [timing pilot](roadmap.md#results-on-the-changing-stream). Adaptive growth missed my accuracy criteria. I have no evidence here for an advantage over preset growth.
 
 ## Search scope
 
