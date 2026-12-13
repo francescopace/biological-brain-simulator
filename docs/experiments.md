@@ -4,6 +4,7 @@
 
 | Goal | Start here |
 |---|---|
+| Vary the order of MNIST images and the random input spikes | [Training sequence study](mnist-streams.md#reproduction) |
 | Repeat the MNIST comparison with new initial weights and delays | [Initialization study](mnist-initialization.md#reproduction) |
 | Reproduce the [spike timing and plasticity experiments](spike-information.md) | [Read spike timing and calibrate delays](#read-spike-timing-and-calibrate-delays) |
 | Reproduce the [previous six experiments](roadmap.md) | [Iris pathways and MNIST comparisons](#iris-pathways-and-mnist-comparisons) |

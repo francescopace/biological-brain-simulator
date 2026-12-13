@@ -32,6 +32,17 @@ I [trained six more networks from scratch](docs/mnist-initialization.md) with in
 
 The count rule improved every new network. Its mean fell 0.48 points with 400 pairs and 0.07 points with 200 relative to the original initializations. Across all six initializations per size I reached 89.35% and 86.95% respectively. [Per-network comparison](docs/mnist-initialization.png)
 
+### Image order and training spikes
+
+I kept initial weights and delays fixed for seeds 304–306. I trained 18 more networks and compared them with the six matched originals on the same 5,000 validation images. I kept the original random draws during evaluation.
+
+| Network | Original | New order | New spikes | Both changed | Average across all four |
+|---|---:|---:|---:|---:|---:|
+| 400 pairs | 89.11% | 89.55% | 89.74% | 89.48% | **89.47%** |
+| 200 pairs | 86.91% | 86.93% | 87.24% | 87.40% | **87.12%** |
+
+I used the all-digit count rule throughout this table. It beat the purity vote in all 18 new runs. With 400 pairs, changing the order added 0.44 percentage points with the original input spikes and cost 0.26 points with the new spikes. Only one of the 12 larger networks reached 90%, at 90.08%. The separate logistic classifier averaged 90.27% with 400 pairs and 87.92% with 200. [Per-seed results and paired intervals](docs/mnist-streams.md) · [Chart](docs/mnist-streams.png)
+
 ### Validation before the official test
 
 With the same three frozen 400-pair networks and 5,000 labels, I [weighted each neuron's vote by its selectivity](docs/roadmap.md#1-weighting-the-mnist-votes). On 5,000 additional validation images, mean accuracy increased from **87.83% to 88.51%**. The gain was positive in every seed.
@@ -1908,7 +1919,7 @@ I [tested when to add neurons as new digits appear](docs/roadmap.md#5-growing-as
 
 ### MNIST accuracy improvements
 
-- **Conductance-LIF v2** — The all-digit count rule [improved every initialization](docs/mnist-initialization.md). [Reducing redundancy and increasing plasticity](docs/mnist-refine.md) gave no clear accuracy gain. I would next vary the image order and input spike streams while holding the initial weights and delays fixed. I would keep the same 5,000 calibration labels and leave the [official comparison](docs/roadmap.md#6-official-mnist-test) unchanged.
+- **Conductance-LIF v2** — The all-digit count rule improved every network across [changes in initialization](docs/mnist-initialization.md) and [training inputs](docs/mnist-streams.md). I plan to [vary only the input spikes at inference](docs/mnist-streams.md#next-experiment) and measure how often predictions change.
 - **Izhikevich simulator** — repeat the paired spike-only comparison with more training images and disjoint validation rows before committing to the full evaluation. Report the labelled decoder and pixel controls separately.
 
 ### Qualitative advantages over conventional ML

@@ -2,7 +2,9 @@
 
 13 December 2026
 
-**Follow-up.** I [improved all six MNIST networks on new validation images](spike-information.md#fresh-validation) by letting each neuron contribute to all ten digits. I also [restored motor responses on Iris](iris-recovery.md) by calibrating the weights and delays of the connections from the cortex.
+**Follow-up on MNIST.** I [improved all six networks on new validation images](spike-information.md#fresh-validation) by letting each neuron contribute to all ten digits. The gain held up with [new initial weights and delays](mnist-initialization.md) and in [18 more runs with different training inputs](mnist-streams.md). My [next experiment](mnist-streams.md#next-experiment) will measure how often a frozen network changes its prediction when I present the same image again.
+
+**Follow-up on Iris.** I [restored motor responses](iris-recovery.md) by calibrating the weights and delays of the connections from the cortex.
 
 I completed all six experiments. **Weighting the votes improved all six fixed networks on the official MNIST test.** I reached 88.60% with 400 pairs and 85.84% with 200. On Iris, cortical spikes distinguished the species even when they failed to drive the motor neurons. I kept all MNIST comparisons through step 5 within the training partition. [Reproduction commands](experiments.md#iris-pathways-and-mnist-comparisons)
 

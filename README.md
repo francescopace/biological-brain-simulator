@@ -4,7 +4,7 @@ I built this open-source Python simulator to study how networks of spiking neuro
 
 **When does adding neurons help a small network learn?** On [MNIST](#mnist-benchmarks), I reached **88.60%** on the official test with 400 pairs of neurons and **85.84%** with 200. On [Iris](#learning-from-rewards), I traced which connections helped the network identify **144 of 150** flowers.
 
-[Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md) · [Latest experiments](docs/mnist-initialization.md)
+[Quickstart](#quickstart) · [Simulator guide](docs/simulator.md) · [Run the experiments](docs/experiments.md) · [Benchmarks](BENCHMARKS.md) · [Latest experiments](docs/mnist-streams.md)
 
 ## What is a spiking neural network?
 
@@ -20,6 +20,8 @@ Follow the **7** down its column. Each row shows the same neuron's input connect
 
 ## MNIST benchmarks
 
+### Official test
+
 I trained three networks of each size on 30,000 images without labels. I then used 5,000 of their labels to assign neurons to digits and measure how selectively each neuron responded. I chose the voting rule on 5,000 validation images and confirmed it on another 5,000 before scoring the [10,000 official test images](docs/roadmap.md#6-official-mnist-test).
 
 Each pair contains one excitatory and one inhibitory neuron. [Giving more weight to neurons that respond mostly to one digit](docs/roadmap.md#1-weighting-the-mnist-votes) improved all six networks without further training.
@@ -31,9 +33,13 @@ Each pair contains one excitatory and one inhibitory neuron. [Giving more weight
 
 The larger networks fell 1.40 percentage points short of my 90% target. Halving the population cost 2.76 points. Nearly half the extra errors came from confusing **4 and 9**. [See the gains and confidence intervals](docs/mnist-votes.png).
 
-**Follow-up on validation images.** I then let each neuron [contribute evidence for all ten digits](docs/spike-information.md#fresh-validation) using the same 5,000 labels. This improved [all 12 networks across six initializations per size](docs/mnist-initialization.md). On the same 5,000 validation images, mean accuracy rose from 87.60% to **89.35% with 400 pairs** and from 84.86% to **86.95% with 200**. The official test scores above remain unchanged.
-
 I based these networks on [Diehl and Cook (2015)](https://www.frontiersin.org/journals/computational-neuroscience/articles/10.3389/fncom.2015.00099/full). They reported **87.0% with 400 pairs** after three passes over 60,000 images and **82.9% with 100 pairs** after 40,000 examples. The [training budgets, calibration and averaging methods differ](docs/experiments.md#reading-the-benchmark-comparisons), so I treat those scores as context.
+
+### Validation across training runs
+
+I then used the same 5,000 calibration labels to let each neuron [contribute evidence for all ten digits](docs/spike-information.md#fresh-validation). This rule beat the weighted vote in all 18 new runs where I varied the [image order and input spikes](docs/mnist-streams.md).
+
+Including the six [original runs with seeds 304–306](docs/mnist-initialization.md), I averaged **89.47% with 400 pairs** and **87.12% with 200** on the same 5,000 validation images. Seven of 12 smaller networks reached 87%. Only one of 12 larger networks reached 90%. [See the comparison](docs/mnist-streams.png).
 
 ## When should a network grow?
 

@@ -6,6 +6,8 @@
 
 I trained six networks from scratch to check whether the [previous improvement](spike-information.md#fresh-validation) depended on the initial weights and delays. I kept the training images, input order, calibration labels and validation images fixed within each comparison. The [official MNIST test](roadmap.md#6-official-mnist-test) stayed outside this study.
 
+I later used these six networks as the reference for a [comparison of image order and training spikes](mnist-streams.md).
+
 ![The all-digit count rule beats the preferred-digit vote for every original and new initialization. Three of six 200-pair networks reach 87% and none of the six 400-pair networks reach 90%.](mnist-initialization.png)
 
 ## Results on the three new initializations
